@@ -51,9 +51,10 @@ public class Main {
         try {
             Path configPath = configPath();
             AppConfig config = ConfigLoader.load(configPath);
-            Path root = config.getWorkspaceRoot() == null
-                    ? Path.of("").toAbsolutePath().normalize()
-                    : config.getWorkspaceRoot();
+            // The workspace is the directory from which the agent is launched.
+            // Do not anchor project state to the source/config repository: the
+            // same executable may be run against a different working project.
+            Path root = Path.of("").toAbsolutePath().normalize();
             String instructionText = new Loader(root).load();
             MemoryManager memoryManager = new MemoryManager(root);
             String memoryText = memoryManager.loadPromptContext();

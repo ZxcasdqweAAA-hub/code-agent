@@ -78,8 +78,13 @@ public final class AgentTool implements Tool {
         props.put("subagent_type", type);
         props.put("name", ToolSupport.stringProperty("Optional task name for background tracking."));
         props.put("teamName", ToolSupport.stringProperty("Optional Agent Team name. When set, spawn a persistent teammate in that team."));
+        Map<String, Object> isolation = new LinkedHashMap<>();
+        isolation.put("type", "string");
+        isolation.put("enum", List.of("workspace", "worktree"));
+        isolation.put("description", "Execution isolation. worktree always creates and uses an isolated Git worktree; workspace uses the current workspace.");
+        props.put("isolation", isolation);
         props.put("run_in_background", Map.of("type", "boolean", "description", "Launch in background and return a task id."));
-        return ToolSupport.objectSchema(props, "prompt", "description");
+        return ToolSupport.objectSchema(props, "prompt", "description", "isolation");
     }
 
     @Override
@@ -110,11 +115,21 @@ public final class AgentTool implements Tool {
             if (definition == null) {
                 return ToolExecutionResult.error("unknown subagent_type: " + type);
             }
+            String requestedIsolation = ToolSupport.optionalString(args, "isolation", "");
+            String effectiveIsolation;
+            if (requestedIsolation.isBlank()) {
+                effectiveIsolation = definition.isolation();
+            } else if ("workspace".equalsIgnoreCase(requestedIsolation)
+                    || "worktree".equalsIgnoreCase(requestedIsolation)) {
+                effectiveIsolation = requestedIsolation.toLowerCase(java.util.Locale.ROOT);
+            } else {
+                return ToolExecutionResult.error("unknown isolation: " + requestedIsolation);
+            }
             boolean background = definition.background() || bool(args.get("run_in_background")) || definition.isFork();
             if (background && !backgroundEnabled) {
                 return ToolExecutionResult.error("background mode is disabled by config");
             }
-            if ("worktree".equals(definition.isolation()) && worktreeManager == null) {
+            if ("worktree".equals(effectiveIsolation) && worktreeManager == null) {
                 return ToolExecutionResult.error("subagent isolation=worktree requires an enabled WorktreeManager");
             }
             List<String> allowed = Filter.applyAgentToolFilter(new Filter.FilterParams(
@@ -130,7 +145,7 @@ public final class AgentTool implements Tool {
                 childConversation.copyFrom(Fork.buildForkedMessages(context.conversation().getMessages(), prompt));
                 task = "";
             }
-            Path childWorkspace = "worktree".equals(definition.isolation()) ? null : workspace;
+            Path childWorkspace = "worktree".equals(effectiveIsolation) ? null : workspace;
             Agent child = new Agent(
                     context.parent().client(),
                     context.parent().registry(),
@@ -150,7 +165,7 @@ public final class AgentTool implements Tool {
                     childWorkspace == null ? workspace : childWorkspace,
                     parentSessionId(context.parent())
             );
-            if ("worktree".equals(definition.isolation())) {
+            if ("worktree".equals(effectiveIsolation)) {
                 return executeWithWorktree(context, definition, childConversation, task, allowed, background,
                         nameOrDescription(args, description));
             }
@@ -314,7 +329,7 @@ public final class AgentTool implements Tool {
 
     private String schemaTypeDescription() {
         StringBuilder out = new StringBuilder("Select the subagent type:\n- fork: Fork the current conversation context and run it independently in background.\n"
-                + "Isolation: roles use the current workspace by default; roles configured with isolation: worktree use an isolated Git worktree, run in foreground, and may keep changes in a separate branch.\n");
+                + "Isolation is selected with the isolation argument: workspace uses the current workspace; worktree always creates an isolated Git worktree, including for fork and background runs.\n");
         for (Definition definition : catalog.list()) {
             out.append("- ").append(definition.name()).append(": ")
                     .append(definition.description() == null ? "" : definition.description())

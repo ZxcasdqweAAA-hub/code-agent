@@ -162,12 +162,15 @@ public class CodeAgentModel implements Ui, AutoCloseable {
         this.systemPrompt = systemPrompt == null ? "" : systemPrompt;
         this.instructionText = instructionText;
         this.toolRegistry = toolRegistry == null ? ToolRegistry.createDefault() : toolRegistry;
-        this.permissions = permissions == null ? PermissionEngine.create(Path.of("")) : permissions;
-        this.mode = this.permissions.startMode();
-        this.modeBeforePlan = this.mode;
         this.compactRuntime = compactRuntime;
         this.workspace = workspace == null ? Path.of("").toAbsolutePath().normalize()
                 : workspace.toAbsolutePath().normalize();
+        // The default sandbox must follow the model workspace. Using Path.of("")
+        // here binds permissions to the JVM process cwd, which can differ from
+        // the workspace passed to the model (notably in tests and subagents).
+        this.permissions = permissions == null ? PermissionEngine.create(this.workspace) : permissions;
+        this.mode = this.permissions.startMode();
+        this.modeBeforePlan = this.mode;
         this.memoryManager = memoryManager;
         this.skillCatalog = skillCatalog;
         this.activeSkills = activeSkills == null ? new ActiveSkills() : activeSkills;

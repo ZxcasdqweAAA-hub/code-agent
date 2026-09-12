@@ -41,6 +41,19 @@ public final class Program {
     private void runLoop(CliIo io, boolean concurrent) {
         io.println(model.banner().stripTrailing());
         while (!model.quitRequested()) {
+            if (concurrent) {
+                // A turn (including a subagent approval) owns the terminal
+                // input until it finishes. Do not let the command prompt race
+                // with the approval prompt on the same JLine reader.
+                while (!model.idle() && !model.quitRequested()) {
+                    try {
+                        Thread.sleep(10);
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                        return;
+                    }
+                }
+            }
             String input;
             try {
                 input = io.readLine(JLineCliIo.PROMPT);
