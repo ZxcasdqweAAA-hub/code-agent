@@ -7,10 +7,61 @@ import java.util.List;
 import java.util.ArrayList;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class ConversationManagerTest {
+    @Test
+    void replacingToolResultsPreservesAllOtherMessageFields() {
+        var assistant = Message.assistantWithToolCalls("checking", List.of(new com.study.llm.ToolCall("call", "Read", "{}")), "assistant reasoning");
+        var tool = new Message("tool", "metadata", List.of(), List.of(new ToolResult("call", "large", false)), "preserve field");
+        var conversation = ConversationManager.fromMessages(List.of(assistant, tool), null, null);
+        conversation.replaceToolResultsInMemory(java.util.Map.of("call", new ToolResult("call", "small", false)));
+        assertEquals(assistant, conversation.getMessages().getFirst());
+        var updated = conversation.getMessages().getLast();
+        assertEquals("preserve field", updated.reasoningContent());
+        assertEquals("metadata", updated.content());
+        assertEquals("small", updated.toolResults().getFirst().content());
+    }
+
+    @Test
+    void persistsCompleteReasoningMessagesBeforeAddingToMemory() {
+        var saved = new ArrayList<Message>();
+        var conversation = new ConversationManager(saved::add, null);
+        var calls = List.of(new com.study.llm.ToolCall("call", "Read", "{}"));
+        conversation.addAssistantWithToolCalls("checking", calls, " think\nfirst ");
+        conversation.addAssistantMessage("done", "final reasoning");
+        assertEquals(List.of(Message.assistantWithToolCalls("checking", calls, " think\nfirst "),
+                Message.assistant("done", "final reasoning")), saved);
+        assertEquals(saved, conversation.getMessages());
+
+        var failing = new ConversationManager(message -> { throw new IllegalStateException("disk"); }, null);
+        assertThrows(IllegalStateException.class, () -> failing.addAssistantMessage("done", "reasoning"));
+        assertThrows(IllegalStateException.class, () -> failing.addAssistantWithToolCalls("", calls, "reasoning"));
+        assertTrue(failing.getMessages().isEmpty());
+    }
+
+    @Test
+    void deliveryWaitsForToolBatchAndCommitsBeforeMemory() {
+        var conversation = new ConversationManager();
+        var delivery = new com.study.session.BackgroundDelivery("task", "end", Message.user("report"));
+        conversation.configureDelivery(ignored -> {
+            throw new ConversationPersistenceException("disk", new java.io.IOException());
+        }, java.util.Set.of());
+        conversation.addAssistantWithToolCalls("", List.of(new com.study.llm.ToolCall("call", "ReadFile", "{}")));
+        assertFalse(conversation.appendDelivery(delivery));
+        conversation.addToolResults(List.of(new ToolResult("call", "ok", false)));
+        assertThrows(ConversationPersistenceException.class, () -> conversation.appendDelivery(delivery));
+        assertEquals(2, conversation.size());
+        var saved = new ArrayList<com.study.session.BackgroundDelivery>();
+        conversation.configureDelivery(saved::add, java.util.Set.of());
+        assertTrue(conversation.appendDelivery(delivery));
+        assertTrue(conversation.appendDelivery(delivery));
+        assertEquals(1, saved.size());
+        assertEquals(3, conversation.size());
+    }
+
     @Test
     void keepsMessagesInOrder() {
         ConversationManager conversation = new ConversationManager();

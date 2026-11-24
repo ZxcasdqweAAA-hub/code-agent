@@ -38,8 +38,435 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class AgentTest {
+    @Test
+    void waitsTenMinutesBetweenEventsAndReportsStreamTimeout() throws Exception {
+        for (boolean finishNormally : List.of(false, true)) {
+            var waits = new ArrayList<Long>();
+            var queue = new LinkedBlockingQueue<StreamEvent>() {
+                @Override public StreamEvent poll(long timeout, TimeUnit unit) {
+                    waits.add(unit.toSeconds(timeout));
+                    return super.poll();
+                }
+            };
+            queue.add(new StreamEvent.ReasoningDelta("still thinking"));
+            if (finishNormally) {
+                queue.add(new StreamEvent.TextDelta("done"));
+                queue.add(new StreamEvent.StreamEnd("stop", 0, 0));
+            }
+            var stream = new com.study.llm.TestLlmStream(queue);
+            LlmClient client = new LlmClient() {
+                public com.study.llm.LlmStream stream(Request request) { return stream; }
+                public String name() { return "fake"; }
+                public String model() { return "fake"; }
+            };
+            var conversation = new ConversationManager();
+            var result = terminal(drainUntilDone(new Agent(client, new ToolRegistry(), "test",
+                    PermissionEngine.create(tempDir)).run(conversation)));
+            assertEquals(finishNormally ? TurnStatus.SUCCEEDED : TurnStatus.FAILED, result.status());
+            assertEquals(finishNormally ? List.of(600L, 600L, 600L) : List.of(600L, 600L), waits);
+            if (finishNormally) {
+                assertEquals("still thinking", conversation.getMessages().getLast().reasoningContent());
+            } else {
+                assertTrue(stream.isCancelled());
+                assertTrue(result.reason().contains("600"), result.reason());
+                assertTrue(result.reason().contains("未收到事件"), result.reason());
+                assertFalse(result.reason().contains("Subagent"));
+                assertTrue(conversation.getMessages().isEmpty());
+            }
+        }
+    }
+
+    @Test
+    void savesReasoningOnToolCallsAndFinalAnswerWithoutDisplayingIt() throws Exception {
+        var client = new FakeClient(List.of(
+                List.of(new StreamEvent.ReasoningDelta(" keep\n"), new StreamEvent.ReasoningDelta("this "),
+                        new StreamEvent.TextDelta("checking"),
+                        new StreamEvent.ToolCallComplete("call", "Read", "{}"),
+                        new StreamEvent.StreamEnd("tool_calls", 0, 0)),
+                List.of(new StreamEvent.ReasoningDelta("final reasoning"), new StreamEvent.TextDelta("done"),
+                        new StreamEvent.StreamEnd("stop", 0, 0))));
+        var registry = new ToolRegistry();
+        registry.register(new TestTool("Read", true, () -> {}));
+        var conversation = new ConversationManager();
+        conversation.addUserMessage("task");
+        var agent = new Agent(client, registry, "test", PermissionEngine.create(tempDir));
+        var events = drainUntilDone(agent.run(conversation));
+        assertEquals(TurnStatus.SUCCEEDED, terminal(events).status());
+        var assistants = conversation.getMessages().stream().filter(m -> "assistant".equals(m.role())).toList();
+        assertEquals(2, assistants.size());
+        assertEquals(" keep\nthis ", assistants.getFirst().reasoningContent());
+        assertEquals("final reasoning", assistants.getLast().reasoningContent());
+        assertEquals(" keep\nthis ", client.requests.get(1).messages().get(1).reasoningContent());
+        assertEquals("checkingdone", events.stream().filter(AgentEvent.Text.class::isInstance)
+                .map(AgentEvent.Text.class::cast).map(AgentEvent.Text::delta).collect(java.util.stream.Collectors.joining()));
+    }
+
+    @Test
+    void distinguishesAbsentAndEmptyReasoningAndDiscardsFailedResponse() throws Exception {
+        for (var script : List.of(
+                List.<StreamEvent>of(new StreamEvent.TextDelta("done"), new StreamEvent.StreamEnd("stop", 0, 0)),
+                List.<StreamEvent>of(new StreamEvent.ReasoningDelta(""), new StreamEvent.TextDelta("done"), new StreamEvent.StreamEnd("stop", 0, 0)),
+                List.<StreamEvent>of(new StreamEvent.ReasoningDelta("unfinished"), new StreamEvent.TextDelta("partial"), new StreamEvent.Error("network")))) {
+            var conversation = new ConversationManager();
+            var agent = new Agent(new FakeClient(List.of(script)), new ToolRegistry(), "test", PermissionEngine.create(tempDir));
+            var events = drainUntilDone(agent.run(conversation));
+            if (script.getLast() instanceof StreamEvent.Error) {
+                assertEquals(TurnStatus.FAILED, terminal(events).status());
+                assertTrue(conversation.getMessages().isEmpty());
+            } else {
+                assertEquals(TurnStatus.SUCCEEDED, terminal(events).status());
+                assertEquals(script.getFirst() instanceof StreamEvent.ReasoningDelta ? "" : null,
+                        conversation.getMessages().getLast().reasoningContent());
+            }
+        }
+    }
+
+    @Test
+    void mappedFileToolsUseChildTargetsAndKeepOriginalHistoryAndReadRecords() throws Exception {
+        Path parent = Files.createDirectory(tempDir.resolve("parent"));
+        Path child = Files.createDirectories(parent.resolve(".code-agent/worktrees/child"));
+        Path inherited = parent.resolve("sample.txt");
+        Files.writeString(inherited, "parent-original");
+        Files.writeString(child.resolve("sample.txt"), "child-original");
+        String literal = parent.resolve("literal-path").toString();
+        var scripts = new ArrayList<List<StreamEvent>>();
+        scripts.add(fileCall("read", "ReadFile", Map.of("path", inherited.toString())));
+        scripts.add(fileCall("grep", "Grep", Map.of("path", parent.toString(), "pattern", "child-original")));
+        scripts.add(fileCall("glob", "Glob", Map.of("path", parent.toString(), "pattern", "*.txt")));
+        scripts.add(fileCall("edit", "EditFile", Map.of("path", inherited.toString(), "old_string", "child-original", "new_string", literal)));
+        scripts.add(fileCall("write", "WriteFile", Map.of("path", parent.resolve("new/file.txt").toString(), "content", literal)));
+        scripts.add(List.of(new StreamEvent.TextDelta("done"), new StreamEvent.StreamEnd("stop", 0, 0)));
+        var client = new FakeClient(scripts);
+        var runtime = CompactRuntime.create(child);
+        var agent = mappedAgent(client, ToolRegistry.createDefault(), parent, child, runtime, HookEngine.empty());
+        var conversation = new ConversationManager();
+        conversation.addUserMessage("update child");
+        assertEquals(TurnStatus.SUCCEEDED, terminal(drainUntilDone(agent.run(conversation, Mode.ACCEPT_EDITS, new CancelToken()))).status());
+        assertEquals("parent-original", Files.readString(inherited));
+        assertFalse(Files.exists(parent.resolve("new/file.txt")));
+        assertEquals(literal, Files.readString(child.resolve("sample.txt")));
+        assertEquals(literal, Files.readString(child.resolve("new/file.txt")));
+        var results = conversation.getMessages().stream().flatMap(m -> m.toolResults().stream()).toList();
+        assertEquals(5, results.size());
+        assertTrue(results.stream().noneMatch(com.study.llm.ToolResult::error), results.toString());
+        assertTrue(results.get(0).content().contains("child-original"));
+        assertTrue(results.get(1).content().contains(child.resolve("sample.txt").toString()));
+        assertTrue(results.get(2).content().contains(child.resolve("sample.txt").toString()));
+        var original = conversation.getMessages().stream().flatMap(m -> m.toolCalls().stream()).filter(c -> c.id().equals("read")).findFirst().orElseThrow();
+        assertEquals(inherited.toString(), new com.fasterxml.jackson.databind.ObjectMapper().readTree(original.arguments()).path("path").asText());
+        assertEquals(List.of(child.resolve("sample.txt")), runtime.recentFileReferences().stream().map(CompactRuntime.FileReference::path).toList());
+        org.junit.jupiter.api.Assertions.assertThrows(IllegalStateException.class, () -> agent.configureWorktreePathMapping(parent));
+    }
+
+    @Test
+    void mappedApprovalAndHooksSeeActualTargetWithoutRelaxingPermissions() throws Exception {
+        Path parent = Files.createDirectory(tempDir.resolve("approval-parent"));
+        Path child = Files.createDirectory(tempDir.resolve("approval-child"));
+        Path original = parent.resolve("file.txt"), target = child.resolve("file.txt");
+        var hooks = new HookEngine(List.of(
+                new com.study.hook.HookRule("pre", com.study.hook.Event.PRE_TOOL_USE, Map.of("tool_input.path", target.toString()),
+                        new com.study.hook.Action.Prompt("mapped-pre"), false, false, java.time.Duration.ofSeconds(1), "test"),
+                new com.study.hook.HookRule("post", com.study.hook.Event.POST_TOOL_USE, Map.of("tool_input.path", target.toString()),
+                        new com.study.hook.Action.Prompt("mapped-post"), false, false, java.time.Duration.ofSeconds(1), "test")), List.of(), null);
+        for (Mode mode : List.of(Mode.DEFAULT, Mode.PLAN, Mode.ACCEPT_EDITS)) {
+            Files.deleteIfExists(target);
+            var client = new FakeClient(List.of(fileCall("write", "WriteFile", Map.of("path", original.toString(), "content", "child")),
+                    List.of(new StreamEvent.TextDelta("done"), new StreamEvent.StreamEnd("stop", 0, 0))));
+            var agent = mappedAgent(client, ToolRegistry.createDefault(), parent, child, null, hooks);
+            AtomicInteger approvals = new AtomicInteger();
+            agent.setApprovalHandler((request, cancel) -> {
+                try { assertEquals(target.toString(), new com.fasterxml.jackson.databind.ObjectMapper().readTree(request.arguments()).path("path").asText()); }
+                catch (Exception e) { throw new AssertionError(e); }
+                approvals.incrementAndGet();
+                return Outcome.DENY_ONCE;
+            });
+            var conversation = new ConversationManager(); conversation.addUserMessage("write");
+            drainUntilDone(agent.run(conversation, mode, new CancelToken()));
+            assertEquals(mode == Mode.DEFAULT ? 1 : 0, approvals.get());
+            assertEquals(mode == Mode.ACCEPT_EDITS, Files.exists(target));
+            assertFalse(Files.exists(original));
+            assertTrue(client.requests.getLast().reminder().contains("mapped-pre"));
+            if (mode == Mode.ACCEPT_EDITS) assertTrue(client.requests.getLast().reminder().contains("mapped-post"));
+        }
+        var outside = tempDir.resolve("external.txt");
+        var client = new FakeClient(List.of(fileCall("outside", "WriteFile", Map.of("path", outside.toString(), "content", "no")),
+                List.of(new StreamEvent.TextDelta("done"), new StreamEvent.StreamEnd("stop", 0, 0))));
+        var agent = mappedAgent(client, ToolRegistry.createDefault(), parent, child, null, HookEngine.empty());
+        AtomicInteger approvals = new AtomicInteger();
+        agent.setApprovalHandler((request, cancel) -> { approvals.incrementAndGet(); return Outcome.DENY_ONCE; });
+        var conversation = new ConversationManager(); conversation.addUserMessage("outside");
+        drainUntilDone(agent.run(conversation, Mode.ACCEPT_EDITS, new CancelToken()));
+        assertEquals(1, approvals.get()); assertFalse(Files.exists(outside));
+    }
+
+    @Test
+    void mappingIsExplicitAndDoesNotChangeCustomToolsOrMalformedArguments() throws Exception {
+        Path parent = Files.createDirectory(tempDir.resolve("explicit-parent"));
+        Path child = Files.createDirectory(tempDir.resolve("explicit-child"));
+        var idle = new FakeClient(List.of());
+        var main = new Agent(idle, new ToolRegistry());
+        org.junit.jupiter.api.Assertions.assertThrows(IllegalStateException.class, () -> main.configureWorktreePathMapping(parent));
+        var teamAgent = mappedAgent(idle, new ToolRegistry(), parent, child, null, HookEngine.empty());
+        org.junit.jupiter.api.Assertions.assertThrows(IllegalStateException.class, () -> teamAgent.setTeamContext(new com.study.team.TeamContext(null, null, null, null, null, null)));
+        var teamFirst = new Agent(idle, new ToolRegistry(), "dev", PermissionEngine.create(parent), null, "", null,
+                null, List.of(), HookEngine.empty(), new HookRuntime(), 0, false, true, "test", child, "");
+        teamFirst.setTeamContext(new com.study.team.TeamContext(null, null, null, null, null, null));
+        org.junit.jupiter.api.Assertions.assertThrows(IllegalStateException.class, () -> teamFirst.configureWorktreePathMapping(parent));
+        // A custom tool merely sharing the name must not acquire built-in mapping semantics.
+        var registry = new ToolRegistry();
+        var seen = new java.util.concurrent.atomic.AtomicReference<Map<String, Object>>();
+        registry.register(new Tool() {
+            public String name() { return "ReadFile"; } public String description() { return "custom"; }
+            public Map<String, Object> schema() { return Map.of(); } public boolean readOnly() { return true; }
+            public ToolExecutionResult execute(Map<String, Object> args) { seen.set(args); return ToolExecutionResult.ok("custom"); }
+        });
+        String original = parent.resolve("file.txt").toString();
+        var client = new FakeClient(List.of(fileCall("read", "ReadFile", Map.of("path", original)),
+                List.of(new StreamEvent.TextDelta("done"), new StreamEvent.StreamEnd("stop", 0, 0))));
+        var conversation = new ConversationManager(); conversation.addUserMessage("custom");
+        var agent = mappedAgent(client, registry, parent, child, null, HookEngine.empty());
+        drainUntilDone(agent.run(conversation, Mode.BYPASS_PERMISSIONS, new CancelToken()));
+        assertEquals(original, seen.get().get("path"));
+        var malformed = new FakeClient(List.of(List.of(
+                new StreamEvent.ToolCallComplete("number", "ReadFile", "{\"path\":123}"),
+                new StreamEvent.ToolCallComplete("missing", "ReadFile", "{}"),
+                new StreamEvent.ToolCallComplete("bad", "ReadFile", "{"), new StreamEvent.StreamEnd("tool_calls", 0, 0)),
+                List.of(new StreamEvent.TextDelta("done"), new StreamEvent.StreamEnd("stop", 0, 0))));
+        var invalid = new ConversationManager(); invalid.addUserMessage("invalid");
+        drainUntilDone(mappedAgent(malformed, ToolRegistry.createDefault(), parent, child, null, HookEngine.empty()).run(invalid, Mode.BYPASS_PERMISSIONS, new CancelToken()));
+        assertEquals(3, invalid.getMessages().stream().flatMap(m -> m.toolResults().stream()).filter(com.study.llm.ToolResult::error).count());
+    }
+
+    private Agent mappedAgent(LlmClient client, ToolRegistry registry, Path parent, Path child, CompactRuntime runtime, HookEngine hooks) {
+        var agent = new Agent(client, registry, "dev", PermissionEngine.create(parent), runtime, "system", null,
+                null, List.of(), hooks, new HookRuntime(), 0, false, true, "test", child, "");
+        agent.configureWorktreePathMapping(parent);
+        return agent;
+    }
+
+    @Test
+    void mainWorkspaceSubagentAndDirectToolsKeepAbsolutePathsUnchanged() throws Exception {
+        Path parent = Files.createDirectory(tempDir.resolve("unmapped-parent"));
+        Path child = Files.createDirectory(tempDir.resolve("unmapped-child"));
+        Path inherited = parent.resolve("file.txt");
+        Files.writeString(inherited, "parent-content"); Files.writeString(child.resolve("file.txt"), "child-content");
+        for (boolean subagent : List.of(false, true)) {
+            var client = new FakeClient(List.of(fileCall("read", "ReadFile", Map.of("path", inherited.toString())),
+                    List.of(new StreamEvent.TextDelta("done"), new StreamEvent.StreamEnd("stop", 0, 0))));
+            var agent = new Agent(client, ToolRegistry.createDefault(), "dev", PermissionEngine.create(parent), null, "system", null,
+                    null, List.of(), HookEngine.empty(), new HookRuntime(), 0, false, subagent, "test", child, "");
+            var conversation = new ConversationManager(); conversation.addUserMessage("read");
+            drainUntilDone(agent.run(conversation, Mode.BYPASS_PERMISSIONS, new CancelToken()));
+            assertTrue(conversation.getMessages().stream().flatMap(m -> m.toolResults().stream()).anyMatch(r -> r.content().contains("parent-content")));
+        }
+        var direct = new com.study.tool.ReadFileTool().execute(com.study.tool.ToolContext.withCwd(child), Map.of("path", inherited.toString()));
+        assertFalse(direct.error()); assertTrue(direct.content().contains("parent-content"));
+    }
+
+    @Test
+    void mappedSubagentBashKeepsCommandTextAndUsesChildCwd() throws Exception {
+        Path parent = Files.createDirectory(tempDir.resolve("bash-parent"));
+        Path child = Files.createDirectory(tempDir.resolve("bash-child"));
+        String command = "echo \"" + parent.resolve("literal.txt") + "\"";
+        var capturedCwd = new java.util.concurrent.atomic.AtomicReference<Path>();
+        var capturedCommand = new java.util.concurrent.atomic.AtomicReference<String>();
+        var registry = new ToolRegistry();
+        registry.register(new com.study.tool.BashTool() {
+            @Override public ToolExecutionResult execute(com.study.tool.ToolContext context, Map<String, Object> args, CancelToken cancel) {
+                capturedCwd.set(context.resolvePath("")); capturedCommand.set((String) args.get("command"));
+                return ToolExecutionResult.ok("captured without executing");
+            }
+        });
+        var client = new FakeClient(List.of(fileCall("bash", "Bash", Map.of("command", command)),
+                List.of(new StreamEvent.TextDelta("done"), new StreamEvent.StreamEnd("stop", 0, 0))));
+        var conversation = new ConversationManager(); conversation.addUserMessage("capture");
+        drainUntilDone(mappedAgent(client, registry, parent, child, null, HookEngine.empty()).run(conversation, Mode.BYPASS_PERMISSIONS, new CancelToken()));
+        assertEquals(child, capturedCwd.get()); assertEquals(command, capturedCommand.get());
+    }
+
+    @Test
+    void mappingChangesOnlyPathAndLeavesSearchAndReplacementTextIntact() throws Exception {
+        Path parent = Files.createDirectory(tempDir.resolve("literal-parent"));
+        Path child = Files.createDirectory(tempDir.resolve("literal-child"));
+        String literal = parent.resolve("literal").toString();
+        String replacement = parent.resolve("replacement").toString();
+        Files.writeString(child.resolve("text.txt"), literal);
+        var client = new FakeClient(List.of(
+                fileCall("grep", "Grep", Map.of("path", parent.toString(), "pattern", java.util.regex.Pattern.quote(literal))),
+                fileCall("edit", "EditFile", Map.of("path", parent.resolve("text.txt").toString(), "old_string", literal, "new_string", replacement)),
+                List.of(new StreamEvent.TextDelta("done"), new StreamEvent.StreamEnd("stop", 0, 0))));
+        var conversation = new ConversationManager(); conversation.addUserMessage("literal");
+        drainUntilDone(mappedAgent(client, ToolRegistry.createDefault(), parent, child, null, HookEngine.empty()).run(conversation, Mode.ACCEPT_EDITS, new CancelToken()));
+        var results = conversation.getMessages().stream().flatMap(m -> m.toolResults().stream()).toList();
+        assertTrue(results.stream().noneMatch(com.study.llm.ToolResult::error), results.toString());
+        assertTrue(results.getFirst().content().contains(literal));
+        assertEquals(replacement, Files.readString(child.resolve("text.txt")));
+        assertFalse(Files.exists(parent.resolve("text.txt")));
+        var captured = new java.util.concurrent.atomic.AtomicReference<Map<String, Object>>();
+        var registry = new ToolRegistry();
+        registry.register(new com.study.tool.GlobTool() {
+            @Override public ToolExecutionResult execute(com.study.tool.ToolContext context, Map<String, Object> args) {
+                captured.set(args); return ToolExecutionResult.ok("captured");
+            }
+        });
+        var globClient = new FakeClient(List.of(fileCall("glob", "Glob", Map.of("path", parent.toString(), "pattern", literal)),
+                List.of(new StreamEvent.TextDelta("done"), new StreamEvent.StreamEnd("stop", 0, 0))));
+        var globConversation = new ConversationManager(); globConversation.addUserMessage("pattern");
+        drainUntilDone(mappedAgent(globClient, registry, parent, child, null, HookEngine.empty()).run(globConversation, Mode.ACCEPT_EDITS, new CancelToken()));
+        assertEquals(child.toString(), captured.get().get("path")); assertEquals(literal, captured.get().get("pattern"));
+    }
+
+    private List<StreamEvent> fileCall(String id, String name, Map<String, Object> args) throws Exception {
+        return List.of(new StreamEvent.ToolCallComplete(id, name, new com.fasterxml.jackson.databind.ObjectMapper().writeValueAsString(args)),
+                new StreamEvent.StreamEnd("tool_calls", 0, 0));
+    }
+
+    @Test
+    void completedResultIsDurableWhileAnotherToolIsStillBlocked() throws Exception {
+        CountDownLatch firstSaved = new CountDownLatch(1);
+        CountDownLatch releaseSlow = new CountDownLatch(1);
+        var client = new FakeClient(List.of(
+                List.of(new StreamEvent.ToolCallComplete("fast", "Fast", "{}"),
+                        new StreamEvent.ToolCallComplete("slow", "Slow", "{}"), new StreamEvent.StreamEnd("tool_calls", 0, 0)),
+                List.of(new StreamEvent.TextDelta("done"), new StreamEvent.StreamEnd("stop", 0, 0))));
+        var registry = new ToolRegistry();
+        registry.register(new TestTool("Fast", true, () -> {}));
+        registry.register(new TestTool("Slow", true, () -> releaseSlow.await(5, TimeUnit.SECONDS)));
+        try (var writer = com.study.session.SessionWriter.create(tempDir, "test")) {
+            var conversation = new ConversationManager(message -> {
+                try { writer.append(message); } catch (java.io.IOException e) {
+                    throw new com.study.conversation.ConversationPersistenceException("disk", e);
+                }
+                if (message.toolResults().stream().anyMatch(r -> r.toolCallId().equals("fast"))) firstSaved.countDown();
+            }, null);
+            conversation.addUserMessage("task");
+            var events = new Agent(client, registry, "dev", PermissionEngine.create(tempDir))
+                    .run(conversation, Mode.BYPASS_PERMISSIONS, new CancelToken());
+            try {
+                assertTrue(firstSaved.await(5, TimeUnit.SECONDS));
+                String log = Files.readString(tempDir.resolve("conversation.jsonl"));
+                assertTrue(log.contains("\"toolCallId\":\"fast\""));
+                assertFalse(log.contains("\"toolCallId\":\"slow\""));
+            } finally { releaseSlow.countDown(); }
+            assertEquals(TurnStatus.SUCCEEDED, terminal(drainUntilDone(events)).status());
+            assertEquals(2, conversation.getMessages().stream().flatMap(m -> m.toolResults().stream()).count());
+        }
+    }
+
+    @Test
+    void toolResultPersistenceFailureStopsBeforeNextModelRequest() throws Exception {
+        var client = new FakeClient(List.of(List.of(new StreamEvent.ToolCallComplete("a", "ReadFile", "{}"),
+                new StreamEvent.StreamEnd("tool_calls", 0, 0))));
+        var conversation = new ConversationManager(message -> {
+            if (!message.toolResults().isEmpty()) throw new com.study.conversation.ConversationPersistenceException("disk", new java.io.IOException());
+        }, null);
+        conversation.addUserMessage("task");
+        var registry = new ToolRegistry();
+        registry.register(new TestTool("ReadFile", true, () -> {}));
+        var events = new Agent(client, registry, "dev", PermissionEngine.create(tempDir))
+                .run(conversation, Mode.BYPASS_PERMISSIONS, new CancelToken());
+        assertEquals(TurnStatus.FAILED, terminal(drainUntilDone(events)).status());
+        assertEquals(1, client.requests.size());
+        assertEquals(2, conversation.size());
+    }
+
     @TempDir
     Path tempDir;
+
+    @Test
+    void grepPageThenReadFileBeyond2000ReachesNextModelRequest() throws Exception {
+        Path file = tempDir.resolve("source.txt");
+        String content = java.util.stream.IntStream.rangeClosed(1, 3200)
+                .mapToObj(i -> i == 10 || i == 3001 ? "needle_" + i : "line_" + i)
+                .collect(java.util.stream.Collectors.joining("\n"));
+        Files.writeString(file, content);
+        String path = jsonPath(file);
+        FakeClient client = new FakeClient(List.of(
+                List.of(new StreamEvent.ToolCallComplete("grep-1", "Grep", "{\"path\":\"" + path + "\",\"pattern\":\"needle\",\"limit\":1}"), new StreamEvent.StreamEnd("tool_calls", 100, 10)),
+                List.of(new StreamEvent.ToolCallComplete("grep-2", "Grep", "{\"path\":\"" + path + "\",\"pattern\":\"needle\",\"offset\":1,\"limit\":1}"), new StreamEvent.StreamEnd("tool_calls", 100, 10)),
+                List.of(new StreamEvent.ToolCallComplete("read-1", "ReadFile", "{\"path\":\"" + path + "\",\"offset\":3000,\"limit\":2}"), new StreamEvent.StreamEnd("tool_calls", 100, 10)),
+                List.of(new StreamEvent.TextDelta("done"), new StreamEvent.StreamEnd("stop", 100, 10))));
+        ConversationManager conversation = new ConversationManager();
+        conversation.addUserMessage("find needle and read code");
+        var collected = drainUntilDone(new Agent(client, ToolRegistry.createDefault(), "dev", PermissionEngine.create(tempDir))
+                .run(conversation, Mode.DEFAULT, new CancelToken()), Outcome.ALLOW_ONCE);
+        assertEquals(TurnStatus.SUCCEEDED, terminal(collected).status());
+        var first = client.requests.get(1).messages().stream().flatMap(m -> m.toolResults().stream())
+                .filter(r -> r.toolCallId().equals("grep-1")).findFirst().orElseThrow();
+        assertTrue(first.content().contains("\"has_more\":true"));
+        assertFalse(first.content().contains("[truncated]"));
+        var second = client.requests.get(2).messages().stream().flatMap(m -> m.toolResults().stream())
+                .filter(r -> r.toolCallId().equals("grep-2")).findFirst().orElseThrow();
+        assertTrue(second.content().contains(":3001:needle_3001"));
+        var read = client.requests.get(3).messages().stream().flatMap(m -> m.toolResults().stream())
+                .filter(r -> r.toolCallId().equals("read-1")).findFirst().orElseThrow();
+        assertTrue(read.content().contains("3001\tneedle_3001"));
+        assertTrue(read.content().contains("3002\tline_3002"));
+    }
+
+    @Test
+    @org.junit.jupiter.api.condition.EnabledOnOs(org.junit.jupiter.api.condition.OS.WINDOWS)
+    void realLargeBashResultRemainsFullForMultipleRequestsUntilTurnEnds() throws Exception {
+        String command = "powershell -NoProfile -Command \"[Console]::Write(('x' * 90000) + 'BASH_FULL_TAIL')\"";
+        String args = new com.fasterxml.jackson.databind.ObjectMapper().writeValueAsString(Map.of("command", command));
+        FakeClient client = new FakeClient(List.of(
+                List.of(new StreamEvent.ToolCallComplete("bash-large", "Bash", args), new StreamEvent.StreamEnd("tool_calls", 100, 10)),
+                List.of(new StreamEvent.ToolCallComplete("glob-small", "Glob", "{\"path\":\"" + jsonPath(tempDir) + "\",\"pattern\":\"*.txt\"}"), new StreamEvent.StreamEnd("tool_calls", 100, 10)),
+                List.of(new StreamEvent.TextDelta("done"), new StreamEvent.StreamEnd("stop", 100, 10))));
+        List<com.study.conversation.Message> persisted = new ArrayList<>();
+        ConversationManager conversation = new ConversationManager(persisted::add, null);
+        conversation.addUserMessage("run large command");
+        CompactRuntime runtime = CompactRuntime.create(tempDir);
+        var collected = drainUntilDone(new Agent(client, ToolRegistry.createDefault(), "dev", PermissionEngine.create(tempDir), runtime)
+                .run(conversation, Mode.DEFAULT, new CancelToken()), Outcome.ALLOW_ONCE);
+        assertEquals(TurnStatus.SUCCEEDED, terminal(collected).status());
+        for (int request : List.of(1, 2)) {
+            var result = client.requests.get(request).messages().stream().flatMap(m -> m.toolResults().stream())
+                    .filter(r -> r.toolCallId().equals("bash-large")).findFirst().orElseThrow();
+            assertTrue(result.content().endsWith("BASH_FULL_TAIL"));
+            assertFalse(result.content().contains("[tool result compacted]"));
+        }
+        var compact = persisted.stream().flatMap(m -> m.toolResults().stream()).filter(r -> r.toolCallId().equals("bash-large")).findFirst().orElseThrow();
+        assertTrue(compact.content().contains("[tool result compacted]"));
+        assertTrue(compact.content().contains("工具结果过长"));
+        assertTrue(conversation.getMessages().stream().flatMap(m -> m.toolResults().stream())
+                .filter(r -> r.toolCallId().equals("bash-large")).allMatch(r -> r.content().equals(compact.content())));
+        Path saved = Path.of(compact.content().lines().filter(s -> s.startsWith("saved to: ")).findFirst().orElseThrow().substring(10));
+        assertTrue(Files.readString(saved).endsWith("BASH_FULL_TAIL"));
+    }
+
+    @Test
+    @org.junit.jupiter.api.condition.EnabledOnOs(org.junit.jupiter.api.condition.OS.WINDOWS)
+    void cancellingRunningBashReachesProcessAndPreservesOutput() throws Exception {
+        Path marker = tempDir.resolve("bash-running.txt");
+        String command = "powershell -NoProfile -Command \"[Console]::WriteLine('AGENT_READY'); [Console]::Out.Flush(); "
+                + "[IO.File]::WriteAllText('" + marker + "', $PID.ToString()); Start-Sleep 120\"";
+        String args = new com.fasterxml.jackson.databind.ObjectMapper().writeValueAsString(Map.of("command", command));
+        FakeClient client = new FakeClient(List.of(List.of(new StreamEvent.ToolCallComplete("bash-cancel", "Bash", args),
+                new StreamEvent.StreamEnd("tool_calls", 100, 10))));
+        ConversationManager conversation = new ConversationManager();
+        conversation.addUserMessage("run command");
+        CancelToken cancel = new CancelToken();
+        var events = new Agent(client, ToolRegistry.createDefault(), "dev", PermissionEngine.create(tempDir))
+                .run(conversation, Mode.DEFAULT, cancel);
+        Thread canceller = Thread.ofVirtual().start(() -> {
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+            try {
+                while ((!Files.exists(marker) || Files.size(marker) == 0) && System.nanoTime() < deadline) Thread.sleep(10);
+                cancel.cancel();
+            } catch (Exception e) { cancel.cancel(); }
+        });
+        try {
+            var collected = drainUntilDone(events, Outcome.ALLOW_ONCE);
+            assertEquals(TurnStatus.CANCELLED, terminal(collected).status());
+            var result = conversation.getMessages().stream().flatMap(m -> m.toolResults().stream()).findFirst().orElseThrow();
+            assertTrue(result.error());
+            assertTrue(result.content().contains("命令已取消"), result.content());
+            assertTrue(result.content().contains("AGENT_READY"), result.content());
+            long pid = Long.parseLong(Files.readString(marker));
+            assertFalse(ProcessHandle.of(pid).map(ProcessHandle::isAlive).orElse(false));
+        } finally { cancel.cancel(); canceller.join(10000); }
+    }
 
     @Test
     void cancellingBlockedModelStreamRollsBackAndFinishesOnce() throws Exception {
@@ -48,9 +475,11 @@ class AgentTest {
         TurnCheckpoint checkpoint = TurnCheckpoint.capture(conversation);
         conversation.addUserMessage("current request");
         com.study.llm.TestLlmStream blocked = new com.study.llm.TestLlmStream(List.of());
+        var streamEntered = new java.util.concurrent.CountDownLatch(1);
         LlmClient client = new LlmClient() {
             @Override
             public com.study.llm.LlmStream stream(Request request) {
+                streamEntered.countDown();
                 return blocked;
             }
 
@@ -68,9 +497,10 @@ class AgentTest {
         BlockingQueue<AgentEvent> queue = new Agent(client, new ToolRegistry(), "dev",
                 PermissionEngine.create(tempDir), null)
                 .run(conversation, Mode.DEFAULT, cancel, checkpoint);
-        AgentEvent first = queue.poll(2, TimeUnit.SECONDS);
+        AgentEvent first = queue.poll(5, TimeUnit.SECONDS);
         assertTrue(first instanceof AgentEvent.Iter);
 
+        assertTrue(streamEntered.await(5, TimeUnit.SECONDS));
         cancel.cancel();
         List<AgentEvent> events = new ArrayList<>();
         events.add(first);

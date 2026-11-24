@@ -21,6 +21,34 @@ public final class BackgroundTask {
     private volatile Instant endTime;
     private volatile PendingApproval pendingApproval;
     private final Runnable cleanup;
+    private BackgroundAgentStore.StoredBackgroundAgent stored;
+    private volatile boolean finished;
+    private volatile boolean delivered;
+    private String teamAgentId;
+    void controlled(String agentId) { teamAgentId = agentId; }
+    public boolean controlled() { return teamAgentId != null; }
+    public String teamAgentId() { return teamAgentId; }
+    void waitingForMessage() { status = Status.WAITING_MESSAGE; pendingApproval = null; endTime = Instant.now(); }
+    private final java.util.concurrent.CountDownLatch completion = new java.util.concurrent.CountDownLatch(1);
+    public boolean delivered() { return delivered; }
+    void markDelivered() { delivered = true; }
+
+    void attach(BackgroundAgentStore.StoredBackgroundAgent stored) { this.stored = stored; }
+    public BackgroundAgentStore.StoredBackgroundAgent stored() { return stored; }
+    public boolean persistent() { return stored != null; }
+    public boolean finished() { return finished; }
+    void markFinished() { finished = true; completion.countDown(); }
+    void awaitFinished(long nanos) throws InterruptedException {
+        completion.await(Math.max(0, nanos), java.util.concurrent.TimeUnit.NANOSECONDS);
+    }
+
+    void restoreTerminal(BackgroundAgentState state) {
+        status = Status.valueOf(state.status());
+        result = state.result() == null ? "" : state.result();
+        error = state.error() == null ? "" : state.error();
+        endTime = Instant.ofEpochMilli(state.ts());
+        markFinished();
+    }
 
     BackgroundTask(String id, String name, Agent agent, ConversationManager conversation, String task, CancelToken cancelToken) {
         this(id, name, agent, conversation, task, cancelToken, null);
@@ -133,9 +161,17 @@ public final class BackgroundTask {
 
     void fail(Throwable throwable) {
         this.pendingApproval = null;
-        this.error = "Subagent execution failed";
+        this.error = failureMessage(throwable);
         this.status = Status.FAILED;
         this.endTime = Instant.now();
+    }
+
+    private static String failureMessage(Throwable throwable) {
+        var seen = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<Throwable, Boolean>());
+        for (Throwable cause = throwable; cause != null && seen.add(cause); cause = cause.getCause()) {
+            if (cause.getMessage() != null && !cause.getMessage().isBlank()) return cause.getMessage();
+        }
+        return throwable == null ? "后台任务执行失败" : throwable.getClass().getName();
     }
 
     void cancelled() {

@@ -1,10 +1,13 @@
 package com.study.llm;
 
-public sealed interface StreamEvent permits StreamEvent.TextDelta, StreamEvent.ThinkingDelta, StreamEvent.ToolCallDelta, StreamEvent.ToolCallComplete, StreamEvent.UsageEvent, StreamEvent.StreamEnd, StreamEvent.Error, StreamEvent.Cancelled {
+public sealed interface StreamEvent permits StreamEvent.TextDelta, StreamEvent.ThinkingDelta, StreamEvent.ReasoningDelta, StreamEvent.ToolCallDelta, StreamEvent.ToolCallComplete, StreamEvent.UsageEvent, StreamEvent.StreamEnd, StreamEvent.Error, StreamEvent.Cancelled {
     record TextDelta(String text) implements StreamEvent {
     }
 
     record ThinkingDelta(String text) implements StreamEvent {
+    }
+
+    record ReasoningDelta(String text) implements StreamEvent {
     }
 
     record ToolCallDelta(String id, String name, String argumentsDelta) implements StreamEvent {

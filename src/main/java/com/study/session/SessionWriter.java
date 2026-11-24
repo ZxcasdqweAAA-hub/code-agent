@@ -85,6 +85,15 @@ public final class SessionWriter implements Closeable {
             if (fileLock == null) {
                 throw new IOException("session 正被其他实例使用");
             }
+            if (channel.size() > 0) {
+                try (FileChannel reader = FileChannel.open(file, StandardOpenOption.READ)) {
+                    java.nio.ByteBuffer last = java.nio.ByteBuffer.allocate(1);
+                    reader.read(last, reader.size() - 1);
+                    if (last.array()[0] != '\n') {
+                        channel.write(java.nio.ByteBuffer.wrap(new byte[]{'\n'}));
+                    }
+                }
+            }
             SessionWriter writer = new SessionWriter(file, channel, lockChannel, fileLock, model, firstMessage);
             success = true;
             return writer;
@@ -114,6 +123,7 @@ public final class SessionWriter implements Closeable {
             writeEntry(entry, false);
             out.flush();
             firstMessage = false;
+            if (!msg.toolResults().isEmpty()) channel.force(true);
         } catch (IOException e) {
             failed = true;
             throw e;
@@ -166,6 +176,35 @@ public final class SessionWriter implements Closeable {
         return file;
     }
 
+    public void appendDelivery(BackgroundDelivery delivery) throws IOException {
+        appendEvent(new Entry("background_delivery", null, null, null, null,
+                Instant.now().getEpochSecond(), null, null, null, null, null, null, delivery));
+    }
+
+    public void appendTeamDelivery(TeamDelivery delivery) throws IOException {
+        appendEvent(new Entry("team_delivery", null, null, null, null,
+                Instant.now().getEpochSecond(), null, null, null, null, null, null, null, delivery));
+    }
+
+    public void appendTaskState(com.study.task.BackgroundAgentState state) throws IOException {
+        appendEvent(new Entry(state.terminal() ? "task_finished" : "task_state", null, null, null, null,
+                Instant.now().getEpochSecond(), null, null, null, null, null, state, null));
+    }
+
+    private void appendEvent(Entry entry) throws IOException {
+        lock.lock();
+        try {
+            ensureWritable();
+            writeEntry(entry, true);
+            channel.force(true);
+        } catch (IOException e) {
+            failed = true;
+            throw e;
+        } finally {
+            lock.unlock();
+        }
+    }
+
     private Entry toEntry(Message msg, String model) {
         return new Entry(
                 null,
@@ -174,13 +213,14 @@ public final class SessionWriter implements Closeable {
                 msg.toolCalls().isEmpty() ? null : msg.toolCalls(),
                 msg.toolResults().isEmpty() ? null : msg.toolResults(),
                 Instant.now().getEpochSecond(),
-                model == null || model.isBlank() ? null : model);
+                model == null || model.isBlank() ? null : model,
+                null, null, null, null, null, null, null, msg.reasoningContent());
     }
 
     private Entry toSnapshotEntry(Message msg, String snapshotId) {
         Entry entry = toEntry(msg, null);
         return new Entry("snapshot", entry.role(), entry.content(), entry.toolCalls(), entry.toolResults(),
-                entry.ts(), null, snapshotId);
+                entry.ts(), null, snapshotId, null, null, null, null, null, null, entry.reasoningContent());
     }
 
     private void writeEntry(Entry entry, boolean flush) throws IOException {
@@ -201,10 +241,15 @@ public final class SessionWriter implements Closeable {
     public void close() throws IOException {
         lock.lock();
         try {
-            out.close();
-            fileLock.release();
-            lockChannel.close();
-            channel.close();
+            try {
+                out.close();
+            } finally {
+                try {
+                    if (fileLock.isValid()) fileLock.release();
+                } finally {
+                    try { lockChannel.close(); } finally { channel.close(); }
+                }
+            }
         } finally {
             lock.unlock();
         }

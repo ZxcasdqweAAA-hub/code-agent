@@ -15,6 +15,54 @@ public class ConversationManager {
     private final Consumer<Message> onAppend;
     private final Consumer<List<Message>> onReplace;
     private final Consumer<ConversationTruncation> onTruncate;
+    private Consumer<com.study.session.BackgroundDelivery> onDelivery;
+    private final java.util.Set<String> delivered = new java.util.HashSet<>();
+    private Consumer<com.study.session.TeamDelivery> onTeamDelivery;
+    private final java.util.Set<String> teamDelivered = new java.util.HashSet<>();
+
+    public synchronized void configureTeamDelivery(Consumer<com.study.session.TeamDelivery> callback,
+                                                   java.util.Set<String> receipts) {
+        onTeamDelivery = callback;
+        teamDelivered.addAll(receipts);
+    }
+
+    public synchronized boolean hasTeamDelivery(String key) { return teamDelivered.contains(key); }
+
+    public synchronized boolean appendTeamDelivery(com.study.session.TeamDelivery delivery) {
+        if (teamDelivered.contains(delivery.key())) return true;
+        if (onTeamDelivery == null || !isToolBatchClosed()) return false;
+        onTeamDelivery.accept(delivery);
+        messages.add(delivery.message());
+        teamDelivered.add(delivery.key());
+        return true;
+    }
+
+    public synchronized void configureDelivery(Consumer<com.study.session.BackgroundDelivery> callback,
+                                                java.util.Set<String> receipts) {
+        onDelivery = callback;
+        delivered.addAll(receipts);
+    }
+
+    public synchronized boolean hasDelivery(String key) { return delivered.contains(key); }
+
+    public synchronized boolean appendDelivery(com.study.session.BackgroundDelivery delivery) {
+        if (delivered.contains(delivery.key())) return true;
+        if (onDelivery == null || !isToolBatchClosed()) return false;
+        onDelivery.accept(delivery);
+        messages.add(delivery.report());
+        delivered.add(delivery.key());
+        return true;
+    }
+
+    public synchronized boolean isToolBatchClosed() {
+        int index = messages.size() - 1;
+        java.util.Set<String> results = new java.util.HashSet<>();
+        while (index >= 0 && "tool".equals(messages.get(index).role())) {
+            for (ToolResult result : messages.get(index--).toolResults()) results.add(result.toolCallId());
+        }
+        if (index < 0 || !"assistant".equals(messages.get(index).role())) return true;
+        return messages.get(index).toolCalls().stream().allMatch(call -> results.contains(call.id()));
+    }
 
     public ConversationManager() {
         this(null, null, null);
@@ -51,8 +99,16 @@ public class ConversationManager {
         append(Message.assistant(text));
     }
 
+    public void addAssistantMessage(String text, String reasoningContent) {
+        append(Message.assistant(text, reasoningContent));
+    }
+
     public void addAssistantWithToolCalls(String text, List<ToolCall> calls) {
         append(Message.assistantWithToolCalls(text, calls));
+    }
+
+    public void addAssistantWithToolCalls(String text, List<ToolCall> calls, String reasoningContent) {
+        append(Message.assistantWithToolCalls(text, calls, reasoningContent));
     }
 
     public void addToolResults(List<ToolResult> results) {
@@ -85,7 +141,7 @@ public class ConversationManager {
                 changed |= replacement != null;
             }
             if (changed) {
-                messages.set(i, new Message(message.role(), message.content(), message.toolCalls(), updated));
+                messages.set(i, new Message(message.role(), message.content(), message.toolCalls(), updated, message.reasoningContent()));
             }
         }
     }

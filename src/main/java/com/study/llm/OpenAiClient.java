@@ -34,7 +34,7 @@ public class OpenAiClient implements LlmClient {
     public LlmStream stream(Request request) {
         try {
             HttpRequest httpRequest = HttpRequest.newBuilder(endpoint())
-                    .timeout(Duration.ofMinutes(5))
+                    .timeout(Duration.ofMinutes(10))
                     .header("Authorization", "Bearer " + config.getApiKey())
                     .header("Content-Type", "application/json")
                     .POST(HttpRequest.BodyPublishers.ofString(requestBody(request)))
@@ -95,20 +95,26 @@ public class OpenAiClient implements LlmClient {
                             "tool_call_id", result.toolCallId(),
                             "content", result.content()));
                 }
-            } else if ("assistant".equals(message.role()) && !message.toolCalls().isEmpty()) {
+            } else if ("assistant".equals(message.role())) {
                 Map<String, Object> assistant = new LinkedHashMap<>();
                 assistant.put("role", "assistant");
-                assistant.put("content", message.content().isBlank() ? null : message.content());
-                assistant.put("tool_calls", message.toolCalls().stream().map(call -> {
-                    Map<String, Object> fn = new LinkedHashMap<>();
-                    fn.put("name", call.name());
-                    fn.put("arguments", call.arguments());
-                    Map<String, Object> tc = new LinkedHashMap<>();
-                    tc.put("id", call.id());
-                    tc.put("type", "function");
-                    tc.put("function", fn);
-                    return tc;
-                }).toList());
+                assistant.put("content", !message.toolCalls().isEmpty() && message.content().isBlank()
+                        ? null : message.content());
+                if (message.reasoningContent() != null) {
+                    assistant.put("reasoning_content", message.reasoningContent());
+                }
+                if (!message.toolCalls().isEmpty()) {
+                    assistant.put("tool_calls", message.toolCalls().stream().map(call -> {
+                        Map<String, Object> fn = new LinkedHashMap<>();
+                        fn.put("name", call.name());
+                        fn.put("arguments", call.arguments());
+                        Map<String, Object> tc = new LinkedHashMap<>();
+                        tc.put("id", call.id());
+                        tc.put("type", "function");
+                        tc.put("function", fn);
+                        return tc;
+                    }).toList());
+                }
                 converted.add(assistant);
             } else {
                 converted.add(Map.of("role", message.role(), "content", message.content()));
@@ -191,6 +197,10 @@ public class OpenAiClient implements LlmClient {
                 emit.accept(new StreamEvent.UsageEvent(usageFrom(usage)));
             }
             JsonNode delta = root.path("choices").path(0).path("delta");
+            JsonNode reasoning = delta.path("reasoning_content");
+            if (reasoning.isTextual()) {
+                emit.accept(new StreamEvent.ReasoningDelta(reasoning.asText()));
+            }
             JsonNode content = delta.path("content");
             if (content.isTextual()) {
                 emit.accept(new StreamEvent.TextDelta(content.asText()));

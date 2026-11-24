@@ -62,7 +62,7 @@ public final class Agent {
     public static final int MAX_ITERATIONS = 25;
     public static final int MAX_UNKNOWN_RUN = 3;
     private static final int PLAN_REMINDER_INTERVAL = 4;
-    private static final long STREAM_IDLE_TIMEOUT_SECONDS = 300;
+    private static final long STREAM_IDLE_TIMEOUT_SECONDS = 600;
     private static final String TOOL_SEARCH_NAME = "ToolSearch";
     private static final String LOAD_SKILL_NAME = "load_skill";
     public static final String NOTICE_MAX_ITER = "(已达最大迭代轮数 25，自动停止；可继续发消息推进。)";
@@ -93,8 +93,68 @@ public final class Agent {
     private final Path workspace;
     private final String sessionId;
     private volatile TeamContext teamContext;
+    private volatile com.study.tool.WorktreePathMapping worktreePathMapping;
+    private boolean started;
     private volatile ApprovalHandler approvalHandler;
     private volatile Mode runMode = Mode.DEFAULT;
+    private final AtomicBoolean toolExecutedInRun = new AtomicBoolean();
+    private java.util.function.Consumer<AgentEvent.Finished> terminalRecorder;
+    private Runnable safeBoundary = () -> {};
+    private volatile com.study.team.runtime.TeamRunControl teamRunControl;
+    private com.study.team.TeamManager teamRuntime;
+    private com.study.team.TeamBinding memberBinding;
+    private com.study.team.TeamBinding requestTeamBinding;
+    private com.study.team.TeamSnapshot requestTeamSnapshot;
+    public void configureTeamRuntime(com.study.team.TeamManager manager) { teamRuntime = manager; }
+
+    private void refreshTeamContext() {
+        if (teamRuntime == null) return;
+        try {
+            var binding = memberBinding == null ? teamRuntime.repository().bindingForSession(sessionId)
+                    : teamRuntime.repository().memberBinding(memberBinding.teamId(), memberBinding.agentId());
+            requestTeamBinding = binding.orElse(null);
+            requestTeamSnapshot = binding.isPresent() ? teamRuntime.repository().read(binding.get().teamId()) : null;
+            teamContext = binding.isPresent() ? teamRuntime.context(binding.get()) : null;
+        } catch (java.io.IOException e) { throw new java.io.UncheckedIOException(e); }
+    }
+
+    private boolean permitsTeamTool(Tool tool) {
+        if (tool == null) return true;
+        var member = requestTeamBinding == null || requestTeamSnapshot == null ? null
+                : requestTeamSnapshot.members().get(requestTeamBinding.agentId());
+        return com.study.team.prompt.TeamToolPolicy.permits(requestTeamBinding, member, tool, subAgent);
+    }
+
+    public com.study.team.runtime.TeamRunControl teamRunControl() { return teamRunControl; }
+    public void setTeamRunControl(com.study.team.runtime.TeamRunControl control) { teamRunControl=control; }
+
+    /** Team endpoint runs on its owning thread; return means session writes have actually ended. */
+    public RunOutcome runUntilBoundary(ConversationManager conversation, String task, CancelToken cancel,
+                                       Mode mode, com.study.team.runtime.TeamRunControl control) {
+        synchronized (this) { started = true; }
+        var checkpoint = TurnCheckpoint.capture(conversation);
+        if (task != null && !task.isBlank()) conversation.addUserMessage(task);
+        var events = new LinkedBlockingQueue<AgentEvent>();
+        teamRunControl = control;
+        try {
+            runLoop(conversation, mode == null ? Mode.DEFAULT : mode,
+                    cancel == null ? new CancelToken() : cancel, events, checkpoint, new AtomicBoolean());
+            AgentEvent.Finished terminal = null;
+            for (var event : events) if (event instanceof AgentEvent.Finished finished) terminal = finished;
+            if (terminal == null) return new RunOutcome(com.study.team.runtime.RunEnd.FAILED, "", "No terminal event");
+            var end = switch (terminal.status()) {
+                case SUCCEEDED -> com.study.team.runtime.RunEnd.SUCCEEDED;
+                case WAITING_MESSAGE -> com.study.team.runtime.RunEnd.WAITING_MESSAGE;
+                case FAILED -> com.study.team.runtime.RunEnd.FAILED;
+                case CANCELLED -> com.study.team.runtime.RunEnd.CANCELLED;
+            };
+            return new RunOutcome(end, end == com.study.team.runtime.RunEnd.SUCCEEDED ? lastAssistantText(conversation) : "",
+                    terminal.reason());
+        } finally { teamRunControl = null; }
+    }
+
+    public void setTerminalRecorder(java.util.function.Consumer<AgentEvent.Finished> recorder) { terminalRecorder = recorder; }
+    public void setSafeBoundary(Runnable boundary) { safeBoundary = boundary == null ? () -> {} : boundary; }
 
     public Agent(LlmClient client, ToolRegistry registry) {
         this(client, registry, "dev");
@@ -178,8 +238,23 @@ public final class Agent {
         this.sessionId = sessionId == null || sessionId.isBlank() ? sessionIdFromCompact(compactRuntime) : sessionId;
     }
 
-    public void setTeamContext(TeamContext teamContext) {
+    public synchronized void configureWorktreePathMapping(Path parentWorkspace) {
+        if (!subAgent || teamContext != null || started) {
+            throw new IllegalStateException("仅未启动的普通 worktree subagent 可配置路径映射");
+        }
+        worktreePathMapping = new com.study.tool.WorktreePathMapping(parentWorkspace, workspace);
+    }
+
+    public synchronized void setTeamContext(TeamContext teamContext) {
+        if (teamContext != null && worktreePathMapping != null) {
+            throw new IllegalStateException("Team 不使用普通 subagent 路径映射");
+        }
         this.teamContext = teamContext;
+        if (teamContext != null && teamContext.manager() != null && teamContext.team() != null && teamContext.self() != null) {
+            teamRuntime = teamContext.manager();
+            if (subAgent) memberBinding = new com.study.team.TeamBinding(teamContext.team().configDir().getFileName().toString(),
+                    teamContext.self().agentId(), com.study.team.TeamRole.MEMBER);
+        }
     }
 
     public void setApprovalHandler(ApprovalHandler approvalHandler) {
@@ -200,6 +275,7 @@ public final class Agent {
 
     public BlockingQueue<AgentEvent> run(ConversationManager conversation, Mode mode, CancelToken cancel,
                                          TurnCheckpoint checkpoint) {
+        synchronized (this) { started = true; }
         BlockingQueue<AgentEvent> out = new LinkedBlockingQueue<>();
         TurnCheckpoint safeCheckpoint = checkpoint == null ? TurnCheckpoint.capture(conversation) : checkpoint;
         Thread.ofVirtual().name("agent-loop").start(() ->
@@ -244,12 +320,24 @@ public final class Agent {
         int unknownRun = 0;
         boolean toolExecutedThisTurn = false;
         pendingMemoryToolResultReplacements.clear();
+        toolExecutedInRun.set(false);
+        runMode = mode;
         try {
+            refreshTeamContext();
             List<Map<String, Object>> definitions = buildToolDefinitions(mode);
-            String stableSystem = systemPrompt.isBlank() ? PromptBuilder.buildSystemPrompt() : systemPrompt;
+            String baseSystem = systemPrompt.isBlank() ? PromptBuilder.buildSystemPrompt() : systemPrompt;
+            var definitionBinding = requestTeamBinding;
 
             int turns = maxTurns > 0 ? maxTurns : MAX_ITERATIONS;
             for (int iter = 1; iter <= turns; iter++) {
+                if (iter > 1 || teamRunControl != null) safeBoundary.run();
+                refreshTeamContext();
+                if (!Objects.equals(definitionBinding, requestTeamBinding)) {
+                    definitions = buildToolDefinitions(mode);
+                    definitionBinding = requestTeamBinding;
+                }
+                String stableSystem = baseSystem + (requestTeamBinding == null ? "" : "\n\n"
+                        + com.study.team.prompt.TeamPromptBuilder.rules(requestTeamBinding.role()));
                 String environment = buildEnvironment();
                 if (!emit(cancel, out, new AgentEvent.Iter(iter))) {
                     finishCancelled(conversation, checkpoint, toolExecutedThisTurn, out, terminalEmitted);
@@ -329,7 +417,7 @@ public final class Agent {
 
                 if (capture.toolCalls.isEmpty()) {
                     String finalText = ensureFinal(capture.text.toString(), out);
-                    conversation.addAssistantMessage(finalText);
+                    conversation.addAssistantMessage(finalText, capture.reasoningContent());
                     recordPredictionBaseline(capture, conversation);
                     alignLargeToolResultsInMemory(conversation);
                     if (!subAgent) {
@@ -339,16 +427,20 @@ public final class Agent {
                     return;
                 }
 
-                conversation.addAssistantWithToolCalls(capture.text.toString(), capture.toolCalls);
+                conversation.addAssistantWithToolCalls(capture.text.toString(), capture.toolCalls, capture.reasoningContent());
                 recordPredictionBaseline(capture, conversation);
                 unknownRun = allUnknown(capture.toolCalls) ? unknownRun + 1 : 0;
                 BatchOutcome batch = executeBatched(capture.toolCalls, mode, cancel, out, conversation);
                 toolExecutedThisTurn |= batch.executedAnyTool();
-                recordReadFiles(capture.toolCalls, batch.results());
-                appendToolResults(conversation, capture.toolCalls, batch.results());
+                if (!conversation.isToolBatchClosed()) throw new IllegalStateException("工具结果未完整保存");
 
                 if (!batch.completed()) {
                     finishCancelled(conversation, checkpoint, toolExecutedThisTurn, out, terminalEmitted);
+                    return;
+                }
+                if (teamRunControl != null && teamRunControl.shouldWaitAtBoundary()) {
+                    alignLargeToolResultsInMemory(conversation);
+                    finish(out, terminalEmitted, TurnStatus.WAITING_MESSAGE, "Waiting for a team message");
                     return;
                 }
                 if (shouldRefreshToolDefinitions(capture.toolCalls, batch.results())) {
@@ -375,8 +467,21 @@ public final class Agent {
             alignLargeToolResultsInMemory(conversation);
             finish(out, terminalEmitted, TurnStatus.FAILED, "");
         } catch (Exception e) {
-            failContextTurn(conversation, checkpoint, toolExecutedThisTurn,
-                    e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage(), out, terminalEmitted);
+            if (e instanceof com.study.conversation.ConversationPersistenceException) {
+                finish(out, terminalEmitted, TurnStatus.FAILED, "会话持久化失败: " + e.getMessage());
+                return;
+            }
+            try {
+                var beforeRepair = conversation.getMessages();
+                var repaired = com.study.session.SessionLoader.recover(beforeRepair, Map.of());
+                for (var repair : repaired.subList(beforeRepair.size(), repaired.size())) {
+                    conversation.addToolResults(repair.toolResults());
+                }
+                failContextTurn(conversation, checkpoint, toolExecutedThisTurn || toolExecutedInRun.get(),
+                        e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage(), out, terminalEmitted);
+            } catch (RuntimeException recoveryError) {
+                finish(out, terminalEmitted, TurnStatus.FAILED, "中止状态保存失败: " + recoveryError.getMessage());
+            }
         } finally {
             skillToolRegistry.clear();
         }
@@ -401,7 +506,20 @@ public final class Agent {
         } else {
             definitions.addAll(skillDefinitions);
         }
-        return definitions;
+        if (requestTeamBinding != null) {
+            var merged = new LinkedHashMap<String, Map<String, Object>>();
+            for (var definition : definitions) merged.put(String.valueOf(definition.get("name")), definition);
+            for (var definition : registry.definitionsFiltered(new ArrayList<>(com.study.team.prompt.TeamToolPolicy.TEAM_TOOLS), "openai"))
+                merged.putIfAbsent(String.valueOf(definition.get("name")), definition);
+            definitions = new ArrayList<>(merged.values());
+        }
+        return definitions.stream().filter(definition -> {
+            String name = String.valueOf(definition.get("name"));
+            Tool tool = skillToolRegistry.get(name).or(() -> registry.get(name)).orElse(null);
+            return tool != null && permitsTeamTool(tool)
+                    && (mode != Mode.PLAN || tool.readOnly() || tool.isSystem())
+                    && (allowedTools.isEmpty() || isAllowedTool(name) || tool.isSystem());
+        }).toList();
     }
 
     private boolean shouldRefreshToolDefinitions(List<ToolCall> calls, List<ToolResult> results) {
@@ -417,8 +535,7 @@ public final class Agent {
     }
 
     private String buildEnvironment() {
-
-        return Environment.gather(version, client.model()).render();
+        return Environment.gather(version, client.model(), workspace).render();
     }
 
     private AutoSkillAction autoSkillAction(List<ToolCall> calls, List<ToolResult> results) {
@@ -533,7 +650,7 @@ public final class Agent {
                     StreamEvent event = stream.poll(STREAM_IDLE_TIMEOUT_SECONDS, TimeUnit.SECONDS);
                     if (event == null) {
                         llmStream.cancel();
-                        capture.error = "Subagent execution failed";
+                        capture.error = "模型响应流连续 " + STREAM_IDLE_TIMEOUT_SECONDS + " 秒未收到事件，已中断请求";
                         return capture;
                     }
                     switch (event) {
@@ -543,6 +660,10 @@ public final class Agent {
                         }
                         case StreamEvent.ThinkingDelta thinkingDelta -> {
                             // Thinking is intentionally ignored and never enters conversation history.
+                        }
+                        case StreamEvent.ReasoningDelta reasoning -> {
+                            if (capture.reasoning == null) capture.reasoning = new StringBuilder();
+                            capture.reasoning.append(reasoning.text());
                         }
                         case StreamEvent.ToolCallComplete toolCall -> capture.toolCalls.add(toolCall.toToolCall());
                         case StreamEvent.UsageEvent usage -> capture.usage = usage.usage();
@@ -606,6 +727,9 @@ public final class Agent {
         while (i < calls.size()) {
             if (cancel.isCancelled()) {
                 fillCancelled(calls, results, i);
+                for (int remaining = i; remaining < calls.size(); remaining++) {
+                    appendToolResults(conversation, List.of(calls.get(remaining)), List.of(results[remaining]));
+                }
                 return new BatchOutcome(Arrays.stream(results).filter(Objects::nonNull).toList(), false,
                         anyTrue(executed));
             }
@@ -641,7 +765,7 @@ public final class Agent {
             Tool tool = skillToolRegistry.get(call.name())
                     .or(() -> registry.get(call.name()))
                     .orElse(null);
-            if (permissions.check(mode, call, tool, workspace).decision() == Decision.ASK) {
+            if (permissions.check(mode, effectiveFileCall(call, tool), tool, workspace).decision() == Decision.ASK) {
                 return true;
             }
         }
@@ -652,6 +776,7 @@ public final class Agent {
                                       Mode mode, CancelToken cancel, BlockingQueue<AgentEvent> out,
                                       ConversationManager conversation) throws InterruptedException {
         CountDownLatch latch = new CountDownLatch(end - start);
+        var failure = new java.util.concurrent.atomic.AtomicReference<RuntimeException>();
         for (int i = start; i < end; i++) {
             ToolCall call = calls.get(i);
             out.add(new AgentEvent.Tool(new ToolEvent(call.id(), call.name(), preview(call.arguments()), Phase.START, "", false)));
@@ -663,12 +788,16 @@ public final class Agent {
                     ExecutionOutcome outcome = executeOneNoEvents(calls.get(index), mode, cancel, out, conversation);
                     results[index] = outcome.result();
                     executed[index] = outcome.executed();
+                    submitToolResult(conversation, calls.get(index), outcome);
+                } catch (RuntimeException e) {
+                    failure.compareAndSet(null, e);
                 } finally {
                     latch.countDown();
                 }
             });
         }
         latch.await();
+        if (failure.get() != null) throw failure.get();
         for (int i = start; i < end; i++) {
             ToolCall call = calls.get(i);
             ToolResult result = results[i];
@@ -681,6 +810,7 @@ public final class Agent {
                                   ConversationManager conversation) {
         out.add(new AgentEvent.Tool(new ToolEvent(call.id(), call.name(), preview(call.arguments()), Phase.START, "", false)));
         ExecutionOutcome outcome = executeOneNoEvents(call, mode, cancel, out, conversation);
+        submitToolResult(conversation, call, outcome);
         ToolResult result = outcome.result();
         out.add(new AgentEvent.Tool(new ToolEvent(call.id(), call.name(), preview(call.arguments()), Phase.END,
                 summarize(result.content()), result.error())));
@@ -692,17 +822,19 @@ public final class Agent {
         if (cancel.isCancelled()) {
             return notExecuted(new ToolResult(call.id(), NOTICE_CANCELLED, true));
         }
+        refreshTeamContext();
+        Tool candidate = skillToolRegistry.get(call.name()).orElse(registry.get(call.name()).orElse(null));
+        if (!permitsTeamTool(candidate)) return notExecuted(new ToolResult(call.id(), "Tool unavailable for this team role: " + call.name(), true));
         if (!allowedTools.isEmpty() && !isAllowedTool(call.name()) && !isSystemTool(call.name())) {
             return notExecuted(new ToolResult(call.id(), "Tool is not available in this restricted execution: " + call.name(), true));
         }
+        Tool tool = skillToolRegistry.get(call.name()).orElse(null);
+        if (tool == null) tool = registry.get(call.name()).orElse(null);
+        call = effectiveFileCall(call, tool);
         DispatchResult pre = hookEngine.dispatch(Event.PRE_TOOL_USE, toolPayload(Event.PRE_TOOL_USE, call, null), hookRuntime);
         hookRuntime.addReminders(pre.injectedPrompts());
         if (pre.blocked()) {
             return notExecuted(new ToolResult(call.id(), "[hook " + pre.blockingHookName() + "] " + pre.reason(), true));
-        }
-        Tool tool = skillToolRegistry.get(call.name()).orElse(null);
-        if (tool == null) {
-            tool = registry.get(call.name()).orElse(null);
         }
         if (tool != null && tool.isSystem()) {
             ToolExecutionResult result = executeTool(tool, call, mode, cancel, out, conversation);
@@ -742,12 +874,16 @@ public final class Agent {
 
     private ToolExecutionResult executeTool(Tool tool, ToolCall call, Mode mode, CancelToken cancel, BlockingQueue<AgentEvent> out,
                                             ConversationManager conversation) {
+        toolExecutedInRun.set(true);
+        if (tool instanceof com.study.tool.BashTool bashTool) {
+            return bashTool.execute(toolContext(), parseArgs(call.arguments()), cancel);
+        }
         if (tool instanceof LoadSkillTool loadSkillTool) {
             return loadSkillTool.execute(parseArgs(call.arguments()), skillToolRegistry);
         }
         if (tool instanceof AgentTool agentTool) {
             ApprovalHandler childApproval = (request, childCancel) -> awaitApproval(request, childCancel, out);
-            return agentTool.execute(new AgentTool.Context(this, conversation, cancel, subAgent, mode, childApproval), parseArgs(call.arguments()));
+            return agentTool.execute(new AgentTool.Context(this, conversation, cancel, subAgent, mode, childApproval, call.id()), parseArgs(call.arguments()));
         }
         if (skillToolRegistry.get(tool.name()).isPresent()) {
             return tool.execute(
@@ -755,7 +891,7 @@ public final class Agent {
                     parseArgs(call.arguments())
             );
         }
-        return registry.execute(toolContext(), call.name(), call.arguments());
+        return registry.execute(toolContext().withRunControl(teamRunControl, call.id()), call.name(), call.arguments());
     }
 
     public void preloadSkillTools(Skill skill) {
@@ -782,6 +918,16 @@ public final class Agent {
         payload.put("tool_call_id", call.id());
         payload.put("tool_name", call.name());
         payload.put("agent_role", subAgent ? "subagent" : "main");
+        if (requestTeamBinding != null && requestTeamSnapshot != null) {
+            var member = requestTeamSnapshot.members().get(requestTeamBinding.agentId());
+            payload.put("team_id", requestTeamBinding.teamId());
+            payload.put("agent_id", requestTeamBinding.agentId());
+            payload.put("team_role", requestTeamBinding.role().name());
+            if (member != null) {
+                payload.put("member_name", member.name());
+                payload.put("task_id", member.taskId());
+            }
+        }
         if (subAgent && !subAgentName.isBlank()) {
             payload.put("subagent_name", subAgentName);
         }
@@ -868,41 +1014,40 @@ public final class Agent {
         return workspace;
     }
 
+    public AgentInvocation invocation() {
+        String agentId = teamContext == null || teamContext.self() == null
+                ? "agent_" + java.util.UUID.nameUUIDFromBytes(sessionId.getBytes(java.nio.charset.StandardCharsets.UTF_8))
+                    .toString().replace("-", "") : teamContext.self().agentId();
+        Path project = teamContext == null ? workspace : teamContext.manager().repositoryProjectRoot();
+        return new AgentInvocation(sessionId, agentId, subAgent, project, runMode);
+    }
+
     private ToolContext toolContext() {
-        ToolContext context = ToolContext.withCwd(workspace);
+        ToolContext context = ToolContext.withCwd(workspace).withInvocation(invocation());
         return teamContext == null ? context : context.withTeam(teamContext);
     }
 
-    private String teamIncomingReminder() {
-        TeamContext context = teamContext;
-        if (context == null || context.self() == null) {
-            return "";
-        }
+    private ToolCall effectiveFileCall(ToolCall original, Tool tool) {
+        var mapping = worktreePathMapping;
+        if (mapping == null || !(tool instanceof com.study.tool.ReadFileTool
+                || tool instanceof com.study.tool.WriteFileTool || tool instanceof com.study.tool.EditFileTool
+                || tool instanceof com.study.tool.GlobTool || tool instanceof com.study.tool.GrepTool)) return original;
         try {
-            List<Message> messages = context.mailbox().readUnread(context.self().agentId()).messages();
-            if (messages.isEmpty()) {
-                return "";
-            }
-            StringBuilder out = new StringBuilder();
-            out.append("<incoming-messages>").append(System.lineSeparator());
-            out.append("收到 ").append(messages.size()).append(" 条新消息:").append(System.lineSeparator());
-            for (int i = 0; i < messages.size(); i++) {
-                Message msg = messages.get(i);
-                out.append("[").append(i + 1).append("] 来自 ")
-                        .append(msg.from())
-                        .append("(type=")
-                        .append(msg.type().name().toLowerCase())
-                        .append("): ")
-                        .append(msg.summary())
-                        .append(System.lineSeparator())
-                        .append(Truncate.chars(msg.content(), 800))
-                        .append(System.lineSeparator());
-            }
-            out.append("</incoming-messages>");
-            return out.toString();
-        } catch (Exception e) {
-            return "<incoming-messages>读取团队消息失败: " + e.getMessage() + "</incoming-messages>";
+            JsonNode arguments = JSON.readTree(original.arguments());
+            if (!(arguments instanceof com.fasterxml.jackson.databind.node.ObjectNode object)
+                    || !object.path("path").isTextual() || object.path("path").asText().isBlank()) return original;
+            object.put("path", mapping.resolve(object.path("path").asText()).toString());
+            return new ToolCall(original.id(), original.name(), JSON.writeValueAsString(object));
+        } catch (Exception ignored) {
+            return original; // Keep malformed arguments for the existing validator.
         }
+    }
+
+    private String teamIncomingReminder() {
+        if (requestTeamBinding == null || requestTeamSnapshot == null) return "";
+        try { return com.study.team.prompt.TeamPromptBuilder.reminder(requestTeamSnapshot, requestTeamBinding,
+                teamRuntime.repository().teamDir(requestTeamBinding.teamId()).toString()); }
+        catch (java.io.IOException e) { throw new java.io.UncheckedIOException(e); }
     }
 
     private void recordReadFiles(List<ToolCall> calls, List<ToolResult> results) {
@@ -916,7 +1061,8 @@ public final class Agent {
                 continue;
             }
             try {
-                JsonNode root = JSON.readTree(call.arguments());
+                Tool tool = skillToolRegistry.get(call.name()).or(() -> registry.get(call.name())).orElse(null);
+                JsonNode root = JSON.readTree(effectiveFileCall(call, tool).arguments());
                 if (root.path("path").isTextual()) {
                     Path path = ToolContext.withCwd(workspace).resolvePath(root.path("path").asText());
                     if (Files.isRegularFile(path)) {
@@ -929,7 +1075,13 @@ public final class Agent {
         }
     }
 
-    private void appendToolResults(ConversationManager conversation, List<ToolCall> calls,
+    private synchronized void submitToolResult(ConversationManager conversation, ToolCall call, ExecutionOutcome outcome) {
+        if (outcome.executed()) toolExecutedInRun.set(true);
+        recordReadFiles(List.of(call), List.of(outcome.result()));
+        appendToolResults(conversation, List.of(call), List.of(outcome.result()));
+    }
+
+    private synchronized void appendToolResults(ConversationManager conversation, List<ToolCall> calls,
                                    List<ToolResult> memoryResults) {
         if (compactRuntime == null) {
             conversation.addToolResults(memoryResults);
@@ -955,7 +1107,7 @@ public final class Agent {
         }
     }
 
-    private void alignLargeToolResultsInMemory(ConversationManager conversation) {
+    private synchronized void alignLargeToolResultsInMemory(ConversationManager conversation) {
         if (conversation == null || pendingMemoryToolResultReplacements.isEmpty()) {
             return;
         }
@@ -1114,7 +1266,13 @@ public final class Agent {
     private void finish(BlockingQueue<AgentEvent> out, AtomicBoolean terminalEmitted,
                         TurnStatus status, String reason) {
         if (terminalEmitted.compareAndSet(false, true)) {
-            out.add(new AgentEvent.Finished(status, reason));
+            var finished = new AgentEvent.Finished(status, reason);
+            try {
+                if (terminalRecorder != null) terminalRecorder.accept(finished);
+            } catch (RuntimeException e) {
+                finished = new AgentEvent.Finished(TurnStatus.FAILED, "终态保存失败: " + e.getMessage());
+            }
+            out.add(finished);
         }
     }
 
@@ -1181,10 +1339,15 @@ public final class Agent {
 
     private static final class StreamCapture {
         private final StringBuilder text = new StringBuilder();
+        private StringBuilder reasoning;
         private final List<ToolCall> toolCalls = new ArrayList<>();
         private com.study.llm.Usage usage;
         private String error;
         private boolean cancelled;
+
+        private String reasoningContent() {
+            return reasoning == null ? null : reasoning.toString();
+        }
     }
 
     private record BatchOutcome(List<ToolResult> results, boolean completed, boolean executedAnyTool) {

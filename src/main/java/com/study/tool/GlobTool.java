@@ -5,7 +5,7 @@ import java.nio.file.Path;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.Map;
-import java.util.stream.Collectors;
+import java.util.Set;
 
 public class GlobTool implements Tool {
     @Override
@@ -23,7 +23,9 @@ public class GlobTool implements Tool {
         Map<String, Object> props = new LinkedHashMap<>();
         props.put("pattern", ToolSupport.stringProperty("glob 模式，如 **/*.java"));
         props.put("path", ToolSupport.stringProperty("搜索起点目录，默认当前目录"));
-        return ToolSupport.objectSchema(props, "pattern");
+        props.put("offset", FileToolArguments.integerProperty("从 0 开始的匹配文件偏移，默认 0", 0, 0));
+        props.put("limit", FileToolArguments.integerProperty("返回文件数，默认 100，可指定更大值", 1, 100));
+        return FileToolArguments.schema(props, "pattern");
     }
 
     @Override
@@ -39,19 +41,27 @@ public class GlobTool implements Tool {
     @Override
     public ToolExecutionResult execute(ToolContext context, Map<String, Object> args) {
         try {
-            String pattern = ToolSupport.requireString(args, "pattern");
-            Path root = context.resolvePath(ToolSupport.optionalString(args, "path", "."));
-            var matches = Files.walk(root)
+            FileToolArguments.validateKeys(args, Set.of("pattern", "path", "offset", "limit"));
+            String pattern = FileToolArguments.requiredString(args, "pattern");
+            Path root = context.resolvePath(FileToolArguments.optionalString(args, "path", "."));
+            long offset = FileToolArguments.nonNegativeLong(args, "offset", 0);
+            long limit = FileToolArguments.positiveLong(args, "limit").orElse(100);
+            var matches = new java.util.ArrayList<String>();
+            boolean more;
+            try (var paths = Files.walk(root)) {
+                var iterator = paths
                     .filter(Files::isRegularFile)
                     .filter(path -> GlobMatcher.matches(pattern, root.relativize(path)))
                     .sorted(Comparator.comparing(Path::toString))
-                    .limit(100)
-                    .map(Path::toString)
-                    .collect(Collectors.toList());
-            if (matches.isEmpty()) {
-                return ToolExecutionResult.ok("无匹配");
+                    .skip(offset).iterator();
+                while (matches.size() < limit && iterator.hasNext()) matches.add(iterator.next().toString());
+                more = iterator.hasNext();
             }
-            return ToolExecutionResult.ok(String.join(System.lineSeparator(), matches));
+            String reason = args.containsKey("limit") ? "requested_limit" : "default_limit";
+            String body = matches.isEmpty() ? "无匹配" : String.join("\n", matches);
+            return ToolExecutionResult.ok(ToolOutput.format(ToolOutput.page(name(), offset, matches.size(), more, reason),
+                    body + ToolOutput.rangeNotice(offset, matches.size(), more,
+                            args.containsKey("limit") ? "达到指定 limit=" + limit : "采用默认 limit=100")));
         } catch (Exception e) {
             return ToolExecutionResult.error("查找文件失败: " + e.getMessage());
         }

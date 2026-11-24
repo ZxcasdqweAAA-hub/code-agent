@@ -27,8 +27,6 @@ import com.study.team.registry.AgentNameRegistry;
 import com.study.team.tools.SendMessageTool;
 import com.study.team.tools.TaskCreateTool;
 import com.study.team.tools.TaskUpdateTool;
-import com.study.team.tools.TeamCreateTool;
-import com.study.team.tools.TeamDeleteTool;
 import com.study.tool.LoadSkillTool;
 import com.study.tool.Tool;
 import com.study.tool.ToolRegistry;
@@ -78,12 +76,14 @@ public class Main {
                 worktreeManager = new WorktreeManager(root);
                 WorktreeManager mgr = worktreeManager;
                 Thread.ofVirtual().name("worktree-sweeper").start(() ->
-                        mgr.sweepStale(Instant.now().minus(24, ChronoUnit.HOURS)));
+                        {
+                            if (!com.study.task.BackgroundAgentCoordinator.hasSavedTasks(root) && !TeamManager.hasSavedTeams(root))
+                                mgr.sweepStale(Instant.now().minus(24, ChronoUnit.HOURS));
+                        });
             } catch (Exception e) {
                 System.err.println("Worktree 管理器未启用: " + e.getMessage());
             }
             Manager taskManager = new Manager();
-            Runtime.getRuntime().addShutdownHook(new Thread(taskManager::close, "task-manager-shutdown"));
             TeamManager teamManager = null;
             try {
                 teamManager = new TeamManager(Path.of(System.getProperty("user.home")), root, worktreeManager,
@@ -91,6 +91,14 @@ public class Main {
             } catch (Exception e) {
                 System.err.println("Team 管理器未启用: " + e.getMessage());
             }
+            TeamManager ownedTeams = teamManager;
+            Runnable closeAgents = () -> {
+                if (ownedTeams != null) try { ownedTeams.close(); }
+                catch (java.io.IOException e) { System.err.println("Team close: " + e.getMessage()); return; }
+                taskManager.close();
+            };
+            Thread agentsShutdown = new Thread(closeAgents, "agents-shutdown");
+            Runtime.getRuntime().addShutdownHook(agentsShutdown);
             HookEngine hookEngine = HookLoader.load(root);
             HookRuntime hookRuntime = new HookRuntime();
             hookEngine.dispatchSessionStartOnce(root, hookRuntime);
@@ -101,13 +109,7 @@ public class Main {
             registry.register(new AgentTool(subAgentCatalog, taskManager, config.isEnableSubAgentBackground(), root,
                     worktreeManager, teamManager));
             if (teamManager != null) {
-                registry.register(new TeamCreateTool(teamManager));
-                registry.register(new TeamDeleteTool(teamManager));
-                registry.register(new TaskCreateTool());
-                registry.register(new com.study.team.tools.TaskGetTool());
-                registry.register(new com.study.team.tools.TaskListTool());
-                registry.register(new TaskUpdateTool());
-                registry.register(new SendMessageTool());
+                registerTeamTools(registry, teamManager);
             }
             registry.register(new LoadSkillTool(catalog, activeSkills, registry));
             for (Catalog.ValidationIssue issue : catalog.validateTools(registry)) {
@@ -119,7 +121,10 @@ public class Main {
                     .map(item -> new SkillsBlock.SkillCatalogItem(item.name(), item.description()))
                     .toList());
             Thread.ofVirtual().name("session-cleaner").start(() ->
-                    SessionCleaner.cleanExpired(root.resolve(".code-agent").resolve("sessions"), Duration.ofDays(30)));
+                    {
+                        if (!com.study.task.BackgroundAgentCoordinator.hasSavedTasks(root) && !TeamManager.hasSavedTeams(root))
+                            SessionCleaner.cleanExpired(root.resolve(".code-agent").resolve("sessions"), Duration.ofDays(30));
+                    });
             PermissionEngine permissionEngine = PermissionEngine.create(root);
             for (String warning : permissionEngine.warnings()) {
                 System.err.println("权限配置警告: " + warning);
@@ -141,11 +146,17 @@ public class Main {
                     worktreeManager,
                     teamManager);
             Program program = new Program(model);
-            program.run();
+            try { program.run(); }
+            finally { closeAgents.run(); Runtime.getRuntime().removeShutdownHook(agentsShutdown); }
         } catch (ConfigException e) {
             System.err.println("配置错误: " + e.getMessage());
             System.exit(1);
         }
+    }
+    public static void registerTeamTools(ToolRegistry registry, TeamManager manager) {
+        registry.register(new TaskCreateTool(manager));
+        registry.register(new TaskUpdateTool(manager));
+        registry.register(new SendMessageTool(manager));
     }
 
     private static Path configPath() {

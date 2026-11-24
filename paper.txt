@@ -1,0 +1,1319 @@
+
+---PAGE 1---
+Automatically Benchmarking LLM Code Agents through
+Agent-driven Annotation and Evaluation
+LingyueFu∗ BolunZhang∗ HaoGuan∗
+ShanghaiJiaoTongUniversity ShanghaiJiaoTongUniversity ShanghaiJiaoTongUniversity
+Shanghai,China Shanghai,China Shanghai,China
+YaomingZhu LinQiu WeiwenLiu†
+Meituan Meituan ShanghaiJiaoTongUniversity
+Shanghai,China Shanghai,China Shanghai,China
+XuezhiCao XunliangCai WeinanZhang†
+Meituan Meituan ShanghaiJiaoTongUniversity
+Shanghai,China Shanghai,China Shanghai,China
+YongYu†
+ShanghaiJiaoTongUniversity
+Shanghai,China
+ABSTRACT ACMReferenceFormat:
+Recentadvancesincodeagentshaveenabledautomatedsoftware LingyueFu,BolunZhang,HaoGuan,YaomingZhu,LinQiu,WeiwenLiu,
+XuezhiCao,XunliangCai,WeinanZhang,andYongYu.2026.Automatically
+developmentattheprojectlevel,supportedbylargelanguagemod-
+BenchmarkingLLMCodeAgentsthroughAgent-drivenAnnotationand
+els(LLMs).However,existingbenchmarksforcodeagentevaluation
+Evaluation.InProc.ofthe25thInternationalConferenceonAutonomous
+facetwomajorlimitations.First,creatinghigh-qualityproject-level
+AgentsandMultiagentSystems(AAMAS2026),Paphos,Cyprus,May25–29,
+evaluationdatasetsrequiresextensivedomainexpertise,leadingto
+2026,IFAAMAS,17pages.https://doi.org/10.65109/HJFB4234
+prohibitiveannotationcostsandlimiteddiversity.Second,whilere-
+centAgent-as-a-Judgeparadigmsaddresstherigidityoftraditional
+unittestsbyenablingflexiblemetrics,theirrelianceonIn-Context 1 INTRODUCTION
+Learning(ICL)withgeneralLLMsoftenresultsininaccurateas-
+Inrecentyears,codeagentshavemadesignificantprogress,ca-
+sessmentsthatmisalignwithhumanstandards.Toaddressthese
+pableofsolvingincreasinglycomplexprogrammingtasks.From
+challenges,weproposeanagent-drivenbenchmarkconstruction
+initiallyfocusingonsingle-filecodegenerationtonowadvancing
+pipelinethatleverageshumansupervisiontoefficientlygenerate
+towardscompleteproject-levelsoftwaredevelopment,CodeAgents
+diverseproject-leveltasks.Basedonthis,weintroducePRDBench,
+aredemonstratingpowerfulcapabilitiesinbuildingcomprehen-
+comprising50real-worldPythonprojectsacross20domains,each
+sivesystems.LLM-basedCodeAgentssuchasCursorAgent[12],
+withstructuredProductRequirementDocuments(PRDs)andcom-
+ClaudeCode[2]andGeminiCLI[20]havebeenwidelyadoptedin
+prehensivecriteria.Furthermore,toovercometheinaccuracyof
+real-worlddevelopmentscenarios,acceleratingtheproliferationof
+generalLLMjudges,weproposeahighlyreliableevaluationframe-
+automatedprogrammingtools.
+workpoweredbyaspecialized,fine-tunedmodel.BasedonQwen3-
+Ascodeagentscontinuetoadvance,avarietyofbenchmarks
+Coder-30B,ourdedicatedPRDJudgeachievesover90%humanalign-
+haveemergedtoevaluatetheircapabilities.Severalworks[4,6,11]
+mentinfixed-interfacescenarios.Extensiveexperimentsdemon-
+focusonassessingLLMsandcodeagentsindatasciencetasks,
+stratethatoursuiteprovidesascalable,robust,andhighlyaccurate
+includingsubtaskssuchasdataprocessingandmachinelearning
+frameworkforassessingstate-of-the-artcodeagents.
+training.Otherbenchmarks[7,13,34]selectcomplexcodereposi-
+toriesfromGitHubpullrequestsandtransformthem,oftenwith
+KEYWORDS
+minimalhumanintervention,intotestablescenarios.Inaddition,
+CodeAgent,Evaluation,Agent-as-a-Judge PaperBench[26]evaluatestheabilityofagentstoreproducepaper-
+levelcodeimplementations,providingamorerigorousassessment
+∗WorkdonewhileinternatMeituan. oftheirresearchreproducibility.
+†CorrespondingAuthor.wwliu@sjtu.edu.cn,wnzhang@sjtu.edu.cn,yyu@sjtu.edu.cn.
+Despitetheseadvancements,currentbenchmarksfacetwomajor
+limitations.First,thecreationofhigh-qualityevaluationdatasets
+ThisworkislicensedunderaCreativeCommonsAttributionInter-
+requiressubstantialhumaneffortandexpertise.Generatingreliable
+national4.0License.
+unit tests or grading tasks often depends on expert annotators,
+Proc.ofthe25thInternationalConferenceonAutonomousAgentsandMultiagentSystems especially when migrating real-world scenarios such as Kaggle
+(AAMAS2026),C.Amato,L.Dennis,V.Mascardi,J.Thangarajah(eds.),May25–29,
+competitionsorGitHubpullrequests.Thesetasksdemanddomain-
+2026,Paphos,Cyprus.©2026InternationalFoundationforAutonomousAgentsand
+MultiagentSystems(www.ifaamas.org).https://doi.org/10.65109/HJFB4234 levelverificationandannotationtoproduceusabletestcases.As
+6202
+raM
+32
+]ES.sc[
+3v85342.0152:viXra
+---PAGE 2---
+Benchmark Area #Project Annotator #Metrics Judger ClaudeCodeScore
+SWE-Bench[13] PullRequests 12 WebCrawler 2,294 UnitTest 70.3%∗
+MLEBench[4] AICompetition 75 Human 75 TestSet 51.1%
+DevAI[43] Developement 55 Human 365 Agent 73.0%†
+PaperBench[26] AIResearch 20 Human(PhD.) 8,316 Human/LLM 21.0%
+PRDBench EngineeringDevelopment 50 Agent&Human 1,258 Agent(PRDJudge) 45.5%
+Table1:ComparisonbetweenPRDBenchandproject-levelcodeagentbenchmarks.Weemploytheperformanceofcodeagents
+withClaudeasabenchmarkindicatorforassessingthetaskdifficultyofourproposedevaluationsuite.Theresultsfrom
+externalreport[2]isdenotedby∗,fromourimplementationisdenotedby†,otherwiseweusethebestresultsfromtheoriginal
+paperwithauthorspecifiedClaude-drivenagents.
+codeagentsadvancerapidly,therequirementsforannotators’ex- Basedonthisapproach,webuildaProductRequirementDocu-
+pertise and time investment continue to increase. For example, ment(PRD)-centeredbenchmark,namedPRDBench1.PRDBench
+PaperBench[26]recruitedICMLauthorsasannotators,witheach consistsof50real-worldcodingtasks,eachdefinedbyastructured
+annotationtaskdemandingseveraldaysofworkfromPhD-level PRD,awell-specifiedandverifiablecriteriascheme,andastandard
+experts.Thisprocessnotonlyincurshighannotationcosts,but solutioncoderepository.Thecodingtasksaresourcedfromreal-
+alsorestrictsthediversityofevaluationdata,asrecruitingexperts worldrequirements,academicprojects,andthesiswork,spanning
+fromvariousdomainsischallengingandoftenleadstodatasets 20commonsubdomains.Foreachtask,thePRDprovidesacriteria
+beingsourcedfromasingledomain. schemethatfacilitatescomprehensivehuman-likequalityassur-
+Second,therigidityoftheevaluationlimitsthebroadapplicability ance(QA)checks.WepresentacomparisonbetweenPRDBench
+ofcurrentbenchmarks.Existingbenchmarks[13]primarilyrelyon andpreviouscodeagentbenchmarksinTable1,wherePRDBench
+unittestpassratestoassesscodeagentperformance.Whileunit offersacomprehensive,multifaceted,project-levelbenchmarkfor
+testsareeffectiveforverifyingspecificfunctionsorcomponents, codeagents.Duringevaluation,weemploytheAgent-as-a-Judge
+theyarelimitedinscopeandoverlyrestrictive,enforcingstrict paradigmtoscorecodeaccordingtothecriteriascheme,enabling
+requirementsonprojectinterfacesandimplementationdetails.To theevaluationofawiderangeoftesttypesbeyondunittests.How-
+address this rigidity and introduce broader validation methods, ever,relyingonoff-the-shelfgeneralLLMsasjudgesoftenleadsto
+recentworkshaveexploredLLM-as-a-JudgeorAgent-as-a-Judge instabilityandhallucinationsincomplexproject-levelassessments.
+paradigms.However,theseapproachespredominantlyrelyonIn- Toensurehighlyreliableevaluation,wefurtherintroduceaspecial-
+ContextLearning(ICL),usingzero-shotorfew-shotpromptsto ized,fine-tunedPRDJudgebasedonQwen3-Coder-30B.Bytraining
+guide general-purpose LLMs for specific scoring tasks. Relying onacurateddatasetofevaluationtrajectories,ourdedicatedPRD-
+solelyonICLforcomplex,project-levelevaluationoftenleadsto Judgeovercomesthelimitationsofgeneralmodels,achievingan
+inaccurateassessments.GeneralLLMsstruggletocorrectlyinter- over90%humanalignmentrateinfixed-interfacescenarios.
+pretintricateexecutionlogsorsubtlefiledifferences,resultingin Insummary,ourcontributionsinclude:
+significantmisalignmentwithhumanjudgments.Forinstance,the
+• Wedesignanagent-drivendataproductionpipeline,where
+LLMjudgerintroducedinPaperBench[26]achievesamaximum
+humansupervisionguidesagentstoefficientlygeneratechal-
+humanalignmentrateofonly83%.Thus,achievingbothevaluation
+lengingtestcasesthatgobeyondcurrentagentscapabilities.
+flexibilityandhighscoringaccuracyremainsacriticalchallenge.
+Thispipelinealleviatestheneedforexpertiseannotators.
+Toaddressthetwoaforementionedchallenges,weproposean
+• WeconstructPRDBench,whichcovers20commondomainsin
+agent-drivenconstructionapproachthatenablesthecreationof
+Pythonsoftwaredevelopment.Eachbenchmarkitemincludesa
+project-levelbenchmarkswithflexiblemetricsatlowhumancost.
+PRDandevaluationmetrics,andwedesignthreecategoriesof
+Specifically,astate-of-the-artcodeagentisusedtogenerateboth
+agent-friendlytesttypesforcomprehensiveevaluation.
+theprojectscaffoldingandaProductRequirementDocument(PRD)
+• WeadopttheAgent-as-a-Judgeparadigmpoweredbyaspe-
+alongwithanexecutablecriteriascheme.Humanannotatorsare
+cializedfine-tunedmodel.BasedonQwen3-Coder-30B,ourPRD-
+onlyrequiredtoverifywhetherthecriteriaschemeiscompatible Judge2achievesover90%humanalignmentinfixed-interface
+withthescaffoldinginterfacesandwhethertheexpectedoutputsare
+scenarios,enablingflexible,human-likeQAassessmentbeyond
+reasonable,withouttheneedtomanuallycreatedetailedevaluation
+traditionalunittests.
+standardsorreferencesolutions.Thissignificantlyreducesanno-
+• WeconductextensiveexperimentsonPRDBench,detailingthe
+tationcomplexity:forPRDBench,annotatorswithundergraduate-
+trainingprocessanddataconstructionoftheevaluationagent,
+level knowledge in software engineering related fields are able
+and providing useful insights into both state-of-the-art code
+tocompletetheannotation,withanaverageofonlyeighthours
+agentsandtheevaluationparadigm.
+neededtofinishthescaffoldingandmetricsforeachproject,greatly
+improvingannotationefficiency.
+1SourceofPRDBenchisavailableinhttps://github.com/AGI-Eval-Official/PRDBench.
+2Modelweightsarepubliclyavailableat:https://huggingface.co/AGI-Eval/PRDjudge
+---PAGE 3---
+Step 4: Fix and Refinement
+Step 5: Remove Scaffold
+Seed Tasks Code Agent
+Code Agent
+Step 1: Initialization src/ Scaffold
+Suggestions
+Product Requirement
+src/
+Document (PRD)
+Criteria Scheme
+Metric Outline Step 2: Generation eval/ & Inspector
+eval/
+（AAA Method) Test Artifacts
+Step 3: Human Inspection
+Figure1:OverviewofthePRDBenchdataproductionworkflow.Step1:PRDandTestPlanInitialization;Step2:CodeScaffold
+andCriteriaSchemeGeneration;Step3:HumanInspection;Step4:Agent-basedFixandRefinement;Step5:Removescaffold.
+2 RELATEDWORK architecturalinnovations.However,thelackofwell-definedmetrics
+andcodeagentshaslimitedtheuseofagent-as-a-judge.PRDBench
+2.1 CodeAgentEvaluation
+fillsthisgapwithstructuredcriteriaanddedicatedtools,enabling
+TokeeppacewiththerapiddevelopmentofLLMs’andagents’
+morerobustevaluation.
+codingcapabilities,recentbenchmarksincreasinglyemphasizethe
+constructionofexecutableandcomplextaskswithinrealsoftware 2.3 Fine-tunedLLMsasJudges
+projects.Thesebenchmarksaretypicallybuiltbymininghuman-
+Recentstudiessuggestthatformosttasks,evaluatingoutputsisin-
+generateddatafromonlineplatformsorthroughextensivemanual
+herentlyeasierthangeneratingthem[1],motivatingalineofwork
+annotation.Somebenchmarks[11,16]requireannotatorstomanu-
+thatfine-tunessmalleropen-sourceLLMsasdedicatedjudges.Pan-
+allycreatetestpointsforeachstep,whileothers[8,14,24,39,41]
+daLM[36],Prometheus[15],JudgeLM[42],andAuto-J[18]demon-
+relyonauthenticsubmissionrecords,usingtheinherentdifficulty
+stratethatfine-tunedmodelsof7B–33Bparameterscanmatchor
+of submitted code as a basis for evaluation. Additionally, some
+evensurpassGPT-4ontargetedevaluationtasks,whileofferingsig-
+benchmarks[17,25,44]leverageexistingresourcesandrequire
+nificantadvantagesincost,speed,andprivacy.Notably,Huanget
+expert-drivenrewriting,whichdemandssignificantmanualeffort.
+al.[10]furtherrevealthatsuchfine-tunedjudgesessentiallyoperate
+Ascodeagentsbecomemorecapable,theseannotationparadigms
+ashighlyeffectivetask-specificclassifiers,consistentlyachieving
+requireincreasinglyspecializedexpertise,makingtherecruitment
+state-of-the-artperformanceonin-domainbenchmarks.Thesefind-
+ofexpertannotatorsforeachdomaincostlyandlimitingthescala-
+ingsmotivateourapproachoffine-tuningadedicatedPRDJudge
+bilityanddiversityofbenchmarkconstruction.
+specificallyforproject-levelcodeevaluation,wheredomain-specific
+Intermsofevaluationmetrics,mostexistingbenchmarksadopt
+expertiseiscriticalforaccurateandreliablescoring.
+relativelynarrowcriteria,suchasunittestpassrates[13,16,40],
+whichprimarilyassessfunctionalcorrectness.ProjectEval[19]sim-
+3 PRDBENCH
+ulatesuserinteractiontoevaluateprojects,focusingonspecific
+typesoftasks.However,theseevaluationcriteriaarelimitedtospe- 3.1 SeedTasks
+cifictasktypesandcannotcomprehensivelyassessdiverse,complex
+Ourseedtasksarecarefullycuratedfromthreeprimarysourcesto
+softwareprojects.
+ensurediversityandreal-worldrelevance:(1)real-worlduserdevel-
+opmentrequestscollectedfromaninternalAIproductdevelopment
+2.2 Agent-as-a-Judge platform;(2)publiclyavailablefinalprojectsfromComputerSci-
+ence(CS)courseshostedonGitHub;and(3)codereproduction
+Due to the inherent limitations of unit test-based benchmarks,
+tasksderivedfromacademicthesesintheCSdomain.Toensure
+recentstudieshavebeguntoexploretheuseofLLMsasjudgesfor
+thesuitabilityandconsistencyoftasksforPRDBench,weapplya
+agentevaluation,aparadigmoftenreferredtoasLLM-as-a-Judge.
+rigorousfilteringprocess.Specifically,werequirethateachselected
+LLMscanprovidecapabilitiessuchasimagerecognition[5],code
+taskcanbefullyimplementedinPythonandthatallitsassociated
+alignment[38],andquestion-answering[9],breakingtherestriction
+datasetsarepubliclyaccessible.WechoosePythonastheprogram-
+thatbenchmarkmetricsmustbeexecutable.Withtheemergence
+minglanguageforPRDBenchprimarilyduetoitsversatilityand
+ofagentsequippedwithtools,LLMsareabletoreadlargevolumes
+comprehensiveecosystem,whichsupportsawiderangeofpro-
+offilesandperformextensiveanalyses,offeringnewpossibilities
+grammingparadigmsandapplicationdomains.Thisensuresthat
+forevaluation.DevAI[43]isthefirstworktoapplytheagent-as-a-
+PRDBenchtasksarerepresentativeofdiverse,real-worldscenarios.
+judgeparadigmtocodeagentevaluation.Itfocusesonchecking
+programexecutionandoutputformat,butlackscomprehensive
+3.2 Agent-DrivenDataProduction
+assessmentofoverallengineeringeffectiveness.Somestudies[35],
+haveexploredLLM-basedagentframeworksforevaluatingcode Figure1illustratestheagent-drivendataproductionworkflowof
+generation,improvingtheaccuracyofAgent-as-a-Judgethrough PRDBench.Throughouttheannotationprocess,weapplySOTA
+---PAGE 4---
+Task: Logistics Center Site Selection System
+src/
+PRD.md (Product Requirement Document)
+Requirement Overview.
+This project aims to develop an optimized logistics center site selection system based on mathematical modeling and machine
+learning, providing a scientific logistics distribution network planning solution for McDonald‘s stores in Anhui Province. The
+system integrates the centroid method and K-means clustering algorithm, combined with GIS analysis. Through
+multidimensional data modeling and visual presentation, it provides data-driven site selection recommendations for logistics
+distribution decision-making, achieving the dual goals of minimizing delivery costs and maximizing service efficiency.
+Basic Functional Requirements.
+2.1 Data Management Module
+……
+Data Requirements.
+3.1 Input Data
+……
+evaluation/
+Detailed_test_plan.json (Criteria Scheme)
+- M1: Centroid Method Coordinate Rationality: Verify Centroid Coordinates Rationality
+Type: Unit Test
+Description:
+1. **Arrange:** Ensure evaluation/intput_coordinate.xlsx file exists.
+2. **Act:** Execute unit tests to verify coordinate rationality.
+3. **Assert:** Verify that the centroid longitude is within the 115-120 range, latitude is within the 30-35 range,
+Testcases: “test command”: pytest evaluation/tests/test_centroid_coordinates.py::test_centroid_in_anhui_range
+Expected output: pytest passed.
+- M2: Centroid Method Coordinate Visualization: Verify Generate Complete Scatter Plot
+Type: File Comparison
+Description:
+1. **Arrange:** Ensure matplotlib can display charts normally and evaluation/intput_coordinate.xlsx file exists.
+2. **Act:** Execute scripts to generate visualization charts.
+3. Verify that the scatter plot includes blue store scatter points, a red centroid point, axis labels, and legend explanation.
+Testcases: “test command”: python src/centroid.py –input_file evaluation/intput_coordinate.xlsx
+Expected output: Display a complete scatter plot including blue store scatter points, red centroid point, axis labels, and legend
+explanation.
+……
+input_coordinate.xlsx
+……
+Figure2:AtaskexampleofPRDBench.
+codeagentstogeneratetheprojectscaffoldandcriteriascheme. onthePRD,weemployGPT-4.1togenerateacorrespondingmet-
+Humanannotatorsareonlyrequiredtosupervisethequalityof ric outline, structuring test cases using the Arrange-Act-Assert
+criteriascheme,i.e.,whetherthecriteriaalignswiththescaffold (AAA)methodology[37].TheArrangestepsetsupthetestcaseby
+interfacesandwhethertheexpectedoutputsmeettherequirements preparingthenecessaryfiles,inputdata,andenvironmentconfigu-
+specifiedinthePRD.Itisworthmentioningthatmanualmetric rations.TheActstepfocusesonthecorebehaviortobetested,such
+annotationandcodemodificationarenotnecessary,whichgreatly asrunningtheprogramorperforminginteractionteststoobtain
+reducesboththecomplexityandtimerequiredforannotation. outputresults.TheAssertstepverifiestheexpectedoutcomesby
+Step1:PRDandTestPlanInitialization.Afterselectingseed checkingthesystem’sresponseorstate,ultimatelydetermining
+tasks,weutilizecodeagents(suchasClaudeCode)togenerate whetherthetestpassesorfails.Thisstructureisapplicabletoa
+detailedandstandardizedPRDdocuments,ensuringclarityand widerangeofcode-relatedtestingscenarios,providingPRDBench
+completenessintaskspecification.ThePRDservesastheevaluation withaexecutabletestingplan.
+blueprintforPRDBench,andincludessectionssuchasRequirement Step2:ScaffoldandCriteriaGeneration.Afterinitializing
+Overview,FunctionalRequirements,andDataRequirements.Based withthePRDsandmetricoutlines,weemploystate-of-the-artcode
+agentstogeneratethecodescaffoldforeachtask. Thescaffold
+---PAGE 5---
+Data Analysis Computer Science Shortest: 188 Lines
+Artificial Intelligence Web Security Longest: 9185 Lines
+2 Automation Matrix Theory Std Dev: 2641.6
+3 Application Development Compiler Principles Average:2583.8 Lines
+8 3 Algorithms Operations Research Median:1279 Lines
+3 Information Security Probability Theory
+3 Education Information Retrieval
+8 5 4 C So o f m tw p a u r t e e r E N n e g t in w e o e r r k i s ng D In a t t e a r b n a e s t e of Things
+Game Development Web Crawling
+Figure3:DomaindistributionofPRDBench.
+Figure4:Scaffoldlinecountsdistribution.
+includesbothmoduledesignandinterfacedesign,servingasthe
+coreframeworkoftheentireproject.Insomecases,particularlyfor
+complexalgorithms,theimplementationmaynotbefullycorrect ensuresthatPRDBenchaccuratelyrepresentsdiverse,real-world
+aslongasitdoesnotaffecttheannotationprocess.Buildingupon Pythondevelopmentscenarios.
+thescaffold,wefurtherutilizecodeagentstoexpandandrefine Thesetasksexhibitsubstantialcomplexity.Onaverage,each
+themetricoutlineintoaspecificcriteriascheme,whichincludes structuredPRDcontains105.22linesofdetailedrequirements.Fur-
+necessarytestinterfacesandtestartifacts.Thepresenceofwell- thermore,Figure4presentsthedistributionofscaffoldlinecounts
+definedcodeinterfacesinthescaffoldsimplifiesandstandardizes recordedduringtheannotationprocess,highlightingtherealistic
+thegenerationofthecriteriascheme,makingtheprocessmore scaleoftheprojects.
+efficientandconsistent. Forcomprehensiveevaluation,PRDBenchencompassesatotal
+Step3:HumanInspection.Withthescaffoldandthecrite- of1,258evaluationmetrics.Thesemetricscollectivelysimulatethe
+riaschemeinplace,theinspectionprocessforhumanannotators differentstagesofqualityassurance(QA)inreal-worldsoftware
+becomesstraightforward.Annotatorsconductinspectiononlyby engineeringandarecategorizedintothreemaintypes:
+runningtheteststoverifywhethertheinterfacesfunctioncorrectly • UnitTest(408metrics):Asinpreviousbenchmarkstudies[13],
+andwhethertheexpectedoutputsinthecriteriaschemealignwith unittestsremainthemosteffectiveapproachforverifyingthe
+thePRDrequirements.Notably,evenfortaskssourcedfromex- functionalcorrectnessofindividualcomponentsandmodules.
+pertiseprojectsoracademicpapers,annotatorsonlyneedbasic PRDBenchretainsthisrigoroustestingparadigmandprovides
+computerscienceknowledgetoperformeffectiveannotation. auxiliarypytest-basedtestscripts.
+Step4:Agent-BasedFixandRefinement.Ifanyissuesare • ShellInteraction(732metrics):Fortasksinvolvingcommand-
+identifiedduringstep3,annotatorsshallprovidetargetedfeedback lineinteractionorexternalsystemoperations,predefinedshell
+tothecodeagentforrefiningthescaffoldorcriteriascheme.The commandsareexecutedtocompareactualoutputsagainstex-
+codeagentthenrevisestherelevantcomponents,andtheinspec- pectedresults.Thisensuresthecodecorrectlyhandlessystem-
+tionprocessisrepeated.Thisiterativeprocesscontinuesuntilall leveloperationsanduserinputs.PRDBenchsuppliescompre-
+issuesareresolved.Toensuretherigorousqualityandsufficient hensivesimulateduserinputfilesandprogramentrycommands
+complexityofourbenchmark,weestablishastrictinclusioncri- forthispurpose.
+terion:onlytasksthathaveundergoneatleast5roundsofsuch • FileComparison(118metrics):Forproject-leveltasksthat
+iterativehuman-agentrefinementareretained. generatefilesorrequirespecificdirectorystructures,thepro-
+Step5:RemoveScaffold.Finally,thescaffoldisremoved,re- ducedartifactsarecomparedagainstreferencesolutionstoverify
+tainingonlythePRD,criteriascheme,testartifacts,anddata.This correctnessincontent,format,andorganization.PRDBenchpro-
+forcestheevaluatedagentstogeneratecodefromscratch,enabling videstherawdatafortargetfilegeneration,thecorresponding
+arigorousassessmentoftheirend-to-enddevelopmentcapabilities. Pythoncommands,andthereferencesolutionfiles.
+An overall example of a PRDBench task is illustrated in Fig-
+ure2.EachPRDBenchtestcaseconsistsofaPRDdocumentandan 4 PRDJUDGE
+evaluationsuite,whichincludesacriteriaschemeandtestartifacts.
+Inthissection,wepresentPRDJudge,aspecializedevaluationagent
+developedtoautomaticallyandreliablyassesscodesubmissionson
+3.3 DataStatistics PRDBench.Weelaborateonitstool-augmentedevaluationframe-
+PRDBenchcomprises50project-levelPythontasksthatspan20 work,andthefine-tuningmethodologydesignedtoalignitsscoring
+distinctapplicationdomains.Toensurebroadandbalancedcov- withhumanstandards.
+erage,weutilizedGPT-4toassigndomainlabelstoallcandidate
+4.1 EvaluationFramework
+tasksbeforestrategicallysamplingthefinaldataset.Asillustrated
+inFigure3,weincludeatleastonerepresentativetaskfromless Toautomatethevalidationofcodegeneratedbycodeagents,we
+commondomains.Formoreprevalentareas,suchasdataprocess- introducePRDJudge,alightweightevaluationagenttailoredfor
+ingandmachinelearning,weselecttasksthatdemandadiverse thepredefinedcriteriaschemesofPRDBench(illustratedinFig-
+arrayoftechnicalapproachesandsub-skills.Thissamplingstrategy ure5).Foreachiteminthecriteriascheme,PRDJudgeleverages
+---PAGE 6---
+INPUT (PRD.md, detailed_test_plan.json,...) Incasesofdisagreement,athirdseniorannotatorservesasanarbi-
+tratortomakethefinaldecision.Theannotationfollowsastrict
+Eval Agent
+three-tierordinalscoringsystem:
+Tools
+• Score 2 (Pass): The code executes perfectly, and the output
+read_file shell_interaction judge strictlymatchestheexpectedrequirementsspecifiedinthecrite-
+riascheme.
+deal_graph system_command write_file • Score1(Partial):Thecoderunssuccessfully(i.e.,theinterfaces
+Metrics arecorrectandnoexecutioncrashesoccur),butthefinaloutput
+orbehaviordoesnotfullyalignwiththeexpectedresults.
+Unit Test Shell Interaction File Comparison
+• Score0(Fail):Thecodefailstoexecuteentirely,typicallydue
+tosyntaxerrors,missingdependencies,orsevereruntimeexcep-
+tions.
+OUTPUT (reports.json)
+4.2.2 TrainingDataConstruction. ThetrainingdataforPRDJudge
+consistsofhigh-qualityevaluationtrajectories.Tocollectthese
+Figure5:OverviewofPRDJudge.PRDJudgeexecutestests
+trajectories,wedeployahighlycapablemodel,Qwen3-Coder-480B-
+basedonthecriteriaschemeusingvarioustools,compares
+A3B[33],astheinitialjudgewithinthePRDJudgeframework.We
+outputs(filesorresults)withexpectedoutputs,andgenerates
+thenapplythisjudgetoscorecodesubmissionsfrom11codeagents
+areportforthesubmittedcode.
+spanningdiversebackboneLLMsandagentframeworks,collecting
+theresultingevaluationtrajectoriesascandidatetrainingdata.To
+ensurediversityinthetrainingdistribution,werandomlysample8
+repositoriesforeachagenttoformthetrainingpool.
+Crucially,topreventthemodelfromlearninghallucinatedor
+theexecutableterminalcommandsandexpectedoutputsprovided
+flawedreasoning,weapplyastricttwo-stagefilteringmechanism.
+bythebenchmarktoconductsystematicverification.
+Initially,Qwen3-Coder-480B-A3Bgeneratedatotalof2,147evalua-
+Tointeracteffectivelywiththetestingenvironment,PRDJudge
+tiontrajectories.Inthefirststage,weonlyretainthe1,742trajecto-
+isequippedwithsixcoretools,includingfilereadingandwriting,
+rieswherethefinalscorepredictedbythemodelexactlymatches
+command-lineexecution,imagehandling,andaspecializedjudge
+tool.Amongthese,thedeal graphtooloffersamultimodalLLM ourhuman-annotatedgroundtruth.Itisworthnotingthatwhile
+thegenerationofPRDBenchtasksishighlyefficientandscalable
+interface(poweredbyGPT-4ointhispaper),allowingtheagentto
+(asdiscussedinSection1),establishingthisgroundtruthrequired
+processvisualoutputsbysubmittingboththeimageandadescrip-
+asubstantialhumanannotationeffort.However,weconsiderthis
+tiveprompttoobtainverificationresults—thisisparticularlyuseful
+intensivelabelingprocessanecessary,one-timeinvestmenttobuild
+fortasksrequiringUIorplotvalidation.Furthermore,thejudgetool
+areliableautomatedjudge,whichsubsequentlyenableszero-cost,
+isspecificallydesignedforPRDBench.Itacceptsfilescontaining
+scalableevaluationsforanyfuturecodeagents.Furthermore,to
+simulateduserinputs,enablingthegenerationofcomprehensive
+ensuretheefficiencyandaccuracyoftheagent’stestingtrajectories,
+terminallogsforthoroughanalysiswithouttheneedformanual
+weapplyanadditionalrule-basedfiltertoeliminatetrajectories
+inputspecification.
+thatareexcessivelylongorexhibitinvalidtoolusage.Although
+Byleveragingthistoolset,PRDJudgeautomaticallyadaptsto
+thesediscardedtrajectoriesachievedthecorrectfinalscore,their
+specificcoderepositoriesandseamlesslyexecutesthethreecate-
+inaccuratetoolusagecouldintroducenoiseintotheevaluation
+goriesoftests(UnitTest,ShellInteraction,andFileComparison)
+agent’sscoringbehavior.Ultimately,thisrigorousfilteringprocess
+definedinSection3.3.Sinceallsupportingfilesandtestcategories
+yieldsafinaldatasetof911high-qualitytrainingtrajectoriesfor
+areself-containedwithinPRDBench,thecomplexityofevaluation
+fine-tuning.
+isgreatlyreduced.PRDJudgeonlyneedstoexecuteeachtest,ana-
+lyzetheexecutionlogsorfiledifferences,andgenerateadetailed
+5 EXPERIMENTSANDRESULTS
+reportontheperformanceandcorrectnessofthecodeagentsub-
+missions.However,accuratelyinterpretingcomplexexecutionlogs 5.1 CodeAgents
+andaligningthefinalscoreswithhumanqualityassurancestan-
+Weevaluatetwocategoriesofcodeagentsinourexperiments:
+dardsrequiresexceptionalreasoningcapabilities,whichmotivates
+thetrainingofaspecializedevaluationmodel,asdetailedinthe (1) MinimalAgents3,implementedusingtheAgentDevelopment
+followingsection. Kit(ADK).Theseagentsareequippedwithessentialtoolsfor
+file manipulation, bash scripting, and Python execution. We
+integratestate-of-the-artLLMs(Qwen3-Coder-480B-A3B,GPT-
+4.2 Fine-tuningPRDJudge
+5.2, Claude-4.5-Sonnet, Gemini-3-Pro, Kimi-K2-Instruct-0905,
+4.2.1 HumanAnnotationProtocol. Toestablishahigh-qualityground DeepSeek-v3.2,GLM-4.7,andMinimax-M2)tosystematicallyas-
+truthforbothtrainingdatafilteringandfinalevaluation,weemploy sesstheircorecapabilitiesinstrategyimplementation.Hereafter
+arigoroushumanannotationprocess.Detailedinformationofour we denote the models as Qwen3-Coder, GPT-5.2, Claude-4.5,
+annotatorsisprovidedinAppendixA.Eachscoringpointinthe
+benchmarkisindependentlyevaluatedbytwohumanannotators. 3Codeisavailableinhttps://github.com/AGI-Eval-Official/Minimal-CodeAgent.
+---PAGE 7---
+Table2:AgentSpecificationsandOpen-SourceStatus. Table3:PerformancecomparisonofPRDJudgeandbaseline
+modelsontheIn-DomainandOut-of-Domaintestsets.The
+accuracyismeasuredbytheHumanAlignmentRate(HAR,
+AgentType AgentFramework Model AgentOSS LLMOSS
+Qwen3-Coder-480B-A3B[33] ✓ ✓ %).Avg.TokenandAvg.Time(inseconds)denotetheaver-
+GPT-5.2[23] ✓ ✗ agecontextlengthandinferencetimerequiredpermetric
+Claude-4.5-Sonnet[3] ✓ ✗
+Gemini-3-pro[27] ✓ ✗ evaluation.
+Minimal Basiccodetools Kimi-K2-Instruct-0905[30] ✓ ✓
+DeepSeek-V3.2 ✓ ✓
+GLM-4.7[29] ✓ ✓ Model In-Domain Out-of-Domain Avg.Token Avg.Time
+Minimax-M2[31] ✓ ✓
+Human 95.83 95.83 - >600
+GeminiCLI[20] Gemini-2.5-pro[28] ✓ ✗
+Commercial C C l o a d u e d X e [ C 2 o 1 d ] e[2] C G l P a T u - d 5 e [ - 2 4 2 .5 ] -Sonnet[3] ✓ ✗ ✗ ✗ Q Cl w au en de 3 - - 4 C .5 oder(480B) 9 9 0 0 . . 3 6 2 4 8 8 8 7 . . 1 9 0 1 1 9 6 1 6 ,9 ,3 8 8 5 6 1 1 1 7 4 4 . . 9 6 6 4
+QwenCode[32] Qwen3-Coder-480B-A3B[33] ✓ ✓
+GPT-5.2 89.76 87.09 33,182 133.96
+EvalAgent PRDJudge Qwen3-Coder-30B-A3B[33] ✓ ✓
+Qwen3-Coder(30B) 70.52 55.46 151,411 162.34
+PRDJudge(ours) 91.75 92.69 103,712 107.85
+Gemini-3-Pro,Kimi-K2,DeepSeek-v3.2,GLM-4.7,andMinimax-
+M2respectivelyforsimplicity.
+annotation.ThistestsetisdesignedtoassessPRDJudge’salign-
+(2) CommercialCodeAgents,includingadvancedCLI-basedagents
+mentwithhumanjudgmentunderfamiliaragentandrepository
+(Claude Code, CodeX, Gemini CLI, and Qwen Code). These
+distributions.(2)Out-of-DomainTestSet.Toevaluatethegener-
+agentsofferenhancedintegrationwithcommand-lineinterfaces
+alizationcapabilityofPRDJudgebeyondthetrainingdistribution,
+andexternaltools,representingthecurrentstate-of-the-artin
+weadditionallyconstructanout-of-domaintestset,wherethecode
+codeagentdevelopment.
+agentswhoseoutputsareevaluateddidnotappearinthetraining
+Eachcommercialagentandminimalagentutilizesacorrespond-
+data.Thissetcomprises26repositoriesspanningdiversedomains,
+ingbackboneLLM.Commercialagentstypicallybenefitfromvendor-
+resultinginatotalof605scoringmetrics.Thissettingmoreclosely
+specificfine-tuningandoptimization,resultinginmorestableand
+reflectsreal-worlddeploymentscenarios,wherePRDJudgemay
+robust performance within their respective frameworks. While
+encounterpreviouslyunseenagentbehaviorsandimplementation
+minimalagentsaredesignedtofacilitatefaircomparisonacross
+styles.
+differentLLMs,commercialagentsprovideanassessmentofthe
+Allannotationsundergoarigoroustwo-roundlabelingprocess
+latestadvancementsinagentcapabilities.Themappingbetween
+toensurequalityandconsistency.Specifically,eachmetricisin-
+agentframeworksandbackbonemodelsissummarizedinTable2.
+dependentlyannotatedbytwoannotators.Forcaseswhereboth
+annotatorsreachthesamescore,werandomlysample10%ofsuch
+5.2 ExperimentalSetups
+instancesforathird-roundqualitycheckbyadedicatedinspector.
+Forcodeagents,weselectthelatestmodelfromeachfamilythat Forcaseswherethetwoannotatorsdisagree,theinspectorreviews
+is compatible with the agent framework. For all LLMs used in both annotations and provides a final adjudicated score, taking
+ourwork,wesetthetemperaturetobe0.1,andthemaxtokens intoaccountthereasoningofbothparties.Thismulti-stageannota-
+identicaltotheirofficialAPIs’setting.Wesettop-pto1.0,top-k tionpipelineensureshighinter-annotatorreliabilityandminimizes
+to100,andpresencepenaltytobedefaulttotheAPI.Eachcode subjectivebiasintheground-truthlabels.
+agentisexecutedusingaPythonvirtualenvironmentthatcontains
+5.3.2 EvaluationMetric. ToassessthereliabilityofPRDJudgeagainst
+necessaryandusefulpackagesfortheagents.Ifthecodeagent
+needotherpackages,weallowitusepiptoinstallthem. humanstandards,weemploytheHumanAlignmentRate(HAR)
+asourprimaryevaluationmetric.HARcalculatestheexactmatch
+ForPRDJudgetraining,weadoptQwen3-Coder-30B[33]asour
+accuracybetweenthescorespredictedbytheevaluationmodel
+basemodel,balancingstrongcodingcapabilitieswithdeployment
+andthehuman-annotatedgroundtruth.Itintuitivelyreflectsthe
+efficiency. To optimize training costs while maintaining perfor-
+overallcorrectnessandreliabilityofthejudge.
+mance,weemployLow-RankAdaptation(LoRA)forparameter-
+efficient fine-tuning. The LoRA rank is set to 16. The model is 5.3.3 HumanAlignment. Table3presentstheevaluationresults
+trainedfor1epochusingalearningrateof2.0×10−4andawarmup
+againsthumanannotations,leadingtothreekeyconclusions:(1)
+ratioof0.03.Thefine-tuningprocessisconductedonaclusterof8 PRDJudgeachievesstate-of-the-arthumanalignment.PRD-
+NVIDIAH800GPUs. Judgeoutperformsallbaselinemodels,includingmassivepropri-
+etary LLMs, and approaches the human inter-annotator agree-
+5.3 PRDJudgeEvaluation
+mentupperbound.Themassiveimprovementoveritsbasemodel
+5.3.1 EvaluationSetup. Toevaluatethereliabilityandgeneraliz- (Qwen3-Coder30B)highlightsthenecessityofspecializedtraining
+abilityofPRDJudge,weconstructtwocomplementarytestsetswith forcomplex,long-contextPRD-basedevaluation.(2)PRDJudge
+fullhumanannotation.(1)In-DomainTestSet.Wecollectcode exhibits exceptional out-of-domain generalizability. Zero-
+submissionsgeneratedbythesame11codeagentswhoseoutputs shotbaselinemodelsexperienceanoticeableperformancedrop
+werescoredbythejudgeduringtrainingdataconstruction.For ontheout-of-domaintestset,indicatingthissetisintrinsically
+eachagent,werandomlysample2repositories(differentfromthose harder(likelyduetocomplexedgecasesfromunseen,stronger
+usedintraining),yieldingatotalof513scoringmetricsforhuman agents).Despitethischallenge,PRDJudgemaintainshighlystable
+---PAGE 8---
+performance.Thisprovesitgenuinelyinternalizestheunderlying Table4:AveragepassrateofcodeagentsonPRDBench(in%).
+evaluationcriteriaratherthanmerelyoverfittingtothetraining Thebestresultsarehighlightedinbold,andthesecond-best
+agents’specificerrorpatterns.(3)PRDJudgeofferssuperiorcom- resultsareunderlined.
+putationalefficiency.Alongsidethehighestaccuracy,PRDJudge
+recordsthelowestaverageinferencetime.Comparedtoitsbase AgentType Agent DEV↑ DEBUG↑ Enhance↑
+model,itsignificantlyreducestokenconsumptionandinference
+GPT-5.2 62.49 69.00 +6.51
+time,suggestingthatspecializedtrainingenablesmoreconcise, Claude-4.5 69.19 56.40 -12.79
+targetedreasoning.ThismakesPRDJudgeahighlypracticaland Gemini-3-Pro 22.76 27.28 +4.52
+scalablesolutionforreal-worldautomatedevaluation. Minimal Qwen3-Coder 43.84 48.29 +4.45
+Kimi-K2 20.52 36.17 +15.65
+DeepSeek-V3.2 40.11 24.80 -15.31
+5.3.4 StabilityAnalysis. Toevaluatescoringstability,weconduct
+GLM-4.7 38.39 35.33 -3.06
+threeindependentevaluationrunsforeachmetricandmeasure
+Minimax-M2 17.60 24.75 +7.15
+theUnanimousAgreementRate(UAR)andPairwiseAgreement
+CodeX 62.09 65.02 +2.97
+Rate(PAR).DetailedresultsareprovidedinAppendixB.PRDJudge
+ClaudeCode 56.65 70.25 +13.60
+demonstrates the highest stability among all evaluated models, Commercial GeminiCLI 11.29 21.51 +10.22
+achievingaUARof94.19%andaPARof96.07%.Thesuperiorcon- QwenCode 39.91 35.95 -3.96
+sistencyindicatesthatourspecializedfine-tuninghelpsPRDJudge
+internalizeadeterministicevaluationmappingfromPRDstocode,
+significantlymitigatingthereasoningvarianceandgenerationran- modificationsfrequentlybreakspreviouslyfunctioningmodules,
+domnesstypicallyobservedingeneral-purposeLLMs. underscoringthenecessityofstructureddesignsforsafecodemain-
+tenance.(4)LLMsexhibitdivergentgenerationandrefinement
+5.3.5 CaseStudy. TointuitivelyunderstandwhyPRDJudgeachieves profiles.WithinMinimalagents,weobservethreearchetypes:(i)
+superiorperformanceandefficiency,wetraceandanalyzethetool-
+strongzero-shotgenerationbuthighvarianceincontextmainte-
+usetrajectoriesofdifferentmodelsduringtheevaluationprocess.
+nance,causingdebuggingregressions(Claude-4.5,DeepSeek-V3.2);
+Thecompletetoolusagedistributionandcasestudyisprovidedin
+(ii)limitedinitialgenerationbutstronginstruction-followingfor
+AppendixC.First,PRDJudgefollowsalogicalexplore-then-evaluate
+localizedfixes,yieldingsignificantimprovements(Kimi-K2,Gemini-
+workflow,prioritizingrepositoryexplorationandfilereadingtoun-
+3-Pro);and(iii)consistentperformanceacrossbothphases(GPT-5.2,
+derstandcodelogicbeforemakingjudgments.Incontrast,GPT-5.2
+Qwen3-Coder).Thissuggestsfutureagentdesignsmustadaptto
+exhibits a blind action pattern, characterized by excessive com-
+thespecificreasoningcharacteristicsoftheirbackbonemodels.
+mand execution and file writing with minimal code inspection.
+Second, PRDJudge demonstrates high precision. While its base 5.4.2 CostofCodeAgents. AppendixDdetailsthecomputational
+model(Qwen3-30B)suffersfromtoolspammingduetoconvoluted expendituresoftheevaluatedLLM-basedcodeagentsacrosstwoex-
+reasoning,PRDJudgerequiressignificantlyfewer,moretargeted perimentaliterations,revealingdistinctoperationalpatterns.First,
+callsthanevenClaude-4.5.Thisconfirmsthatspecializedtraining thegenerationandmaintenanceprofilesdivergesignificantlyacross
+enablesthemodeltooptimallygatherevidenceratherthanmerely agentconfigurations.TheexecutionofminimalLLMagentsischar-
+increasingtool-usefrequency. acterizedbyhigh-volumeinitialcodegeneration,followedbyhigh
+volatilityduringthedebuggingphase,wheremodificationsvary
+5.4 CodeAgentEvaluation from minor syntax corrections to extensive logic restructuring
+withinthecontextwindow.Conversely,commercialLLMframe-
+5.4.1 OverallResults. Table4presentsagentperformancesacross
+worksoperateunderhighlyconstrainedgenerationparameters.
+twophases:Round1(DEV)assesseszero-shotprojectimplemen-
+Their maintenance phase is defined by localized modifications,
+tationbasedonPRDs,whileRound2(DEBUG)evaluatesiterative
+whichrestrictscodealterationstoastableandminimalscopere-
+refinementusingPRDJudgefeedback.Ourmainfindingsare:(1)
+gardlessoftaskcomplexity.Second,theunderlyingdriversofcom-
+Foundationmodelsdictatezero-shotdevelopmentceilings.
+putationaloverheaddifferfundamentally.Forminimalagents,token
+Frontiermodels(e.g.,Claude-4.5,GPT-5.2)consistentlydominate
+consumptionandinferencelatencyscaledirectlywiththevolume
+theDEVphase,indicatingastrongcorrelationbetweenintrinsic
+ofgeneratedcode.Incontrast,commercialagentsincursubstantial
+LLMreasoningcapacityandtheabilitytogenerateproject-level
+tokenexpendituresandlatencythatremainlargelydecoupledfrom
+scaffoldsfromscratch.(2)Commercialframeworksconstrain
+theactualvolumeofcodemodification.Thisresourcedistribution
+initialgenerationbutexceliniterativedebugging.Minimal
+reflectsanarchitecturalrelianceoncomplextool-usereasoning,
+agentsgenerallyoutperformtheirCommercialcounterpartsinDEV,
+continuousenvironmentsynchronization,anditerativestateman-
+suggestingthatcomplextool-useguardrailsincommercialframe-
+agementratherthanbaselinezero-shotdraftingspeed.
+worksrestrictzero-shotgeneration.Conversely,commercialagents
+demonstratesuperiordebuggingcapabilities,effectivelyutilizing 5.4.3 ErrorAnalysisofCodeAgent. Figure6showstheerrorrates
+feedbackfortargetedfixes.(3)Unconstrainedmodelsriskper- ofcodeagentsacrossdifferenttypesoftestcases.Theerrorrate
+formancedegradationduringlong-contextdebugging.High- reflectstheproportionoffailedtestcaseswithineachcategory
+performingMinimalagents(e.g.,Claude-4.5,DeepSeek-V3.2)ex- forthecodegeneratedbytheagents.Thiscomparisonhighlights
+periencesubstantialdropsintheDEBUGphase.Withoutrobust thestrengthsandweaknessesofvariousagentswhenhandling
+agenticscaffoldingtomanageglobalstates,attemptinglocalized diverseevaluationscenarios.Weobservetwomainfindingsfrom
+---PAGE 9---
+80
+60
+40
+20
+0
+GPT-5.2 Claude-4
+G
+.5
+e
+mini-3-P
+Q
+r
+w
+o en3 Coder Ki m
+D
+i-
+e
+K
+e
+2 pSeek-V3.2 GLM-4.
+M
+7 ini max-M2 Code
+C
+X laude Code Ge mini CL
+Q
+I wen Coder
+)%(
+etaR
+rorrE
+Unit Test (DEV) File Comparison (DEV) Shell Interaction (DEBUG)
+Shell Interaction (DEV) Unit Test (DEBUG) File Comparison (DEBUG)
+Figure6:Errorratesofcodeagentsondifferenttypesoftestcases.
+0.7 0.6
+0.5
+0.4
+0.3
+0.2
+0.1
+0.0 GPT Claude Ge
+Q
+m
+w
+i
+e
+n
+n
+i 3-Coder Co
+C
+d
+la
+e
+u
+X de-Cod
+G
+e
+e
+mini
+Q
+-c
+w
+li en-code
+erocS
+6 CONCLUSION
+Free Development Fixed Inference
+0.611 Inthispaper,weintroducePRDBench,acomprehensivebench- 0.5540.558 0.562
+0.455
+0.563 0.5270.562
+0.483 markforevaluatingrepository-levelcodeagentsagainstProduct
+0.376 0.366 0.371 0.396
+0.283 RequirementDocuments(PRDs).Toaddressthescalabilitylimita-
+0.143 0.164 tionsofhumanevaluationandtheinherentinefficienciesofgeneral-
+purposeLLMjudges,weproposePRDJudge,aspecializedevaluator fine-tunedforcode-to-PRDalignment.PRDJudgeachievesstate-of-
+the-arthumanalignmentandexceptionalout-of-domaingeneraliz-
+Figure7:Comparisonofcodeagentscoresunderfixedinfer- ability.TrajectoryanalysisdemonstratesthatPRDJudgeadoptsa
+enceandfreedevelopmentmodesonPRDBench. systematicverificationstrategy,effectivelymitigatingtheredun-
+danttoolinvocationsandexecution-heavyinefficienciesprevalent
+ingeneralLLMs,therebyprovidingarobustevaluationinfrastruc-
+ture.Leveragingthisframework,ourextensiveevaluationsonPRD-
+theresults.First,thereisnosinglecategoryoftestcasesthatis Benchrevealcriticalinsightsintocurrentcodeagents.Weobserve
+consistentlyeasyforcodeagents.Theerrorratesarerelatively thatwhiletheintrinsiccapabilitiesoffoundationmodelsdetermine
+uniformacrossthethreetypesoftestcases,indicatingthatPRD- the ceiling for zero-shot development, commercial frameworks
+Bench’stestcasedesigniswell-balancedandeffectivelycoversa constraininitialgenerationbutsignificantlyenhanceiterativede-
+broadspectrumofcodeimplementationscenarios.Second,unittest bugging.Furthermore,unconstrainedLLMsfrequentlyintroduce
+casesarenoticeablymorechallengingtodebugcomparedtothe regressionsduringlong-contextrefinement,andsystem-levelin-
+othertwotypes.Mostcodeagentsfailtoresolvetheseissueseven teractionsposefargreaterchallengesthanisolatedunittests.Ulti-
+afterthedebuggingphase.Thisisprimarilybecauseunittestcases mately,byshiftingthefocusfromisolatedfunctionalcorrectness
+requireagentstoreadandunderstandthetestfunctioncodebefore tocomprehensivePRDalignment,thisworkestablishesascalable
+makingcorrections,whereastheothertwotesttypesonlyrequire androbustevaluationparadigm,providingacriticalfoundationfor
+agentstocompareactualandexpectedoutputs,whichlowersthe thefuturedevelopmentandassessmentofcodeagents.
+reasoningcomplexity. FutureWork.WhilePRDBenchexcelsinfixed-interfaceset-
+tings,evaluatingunconstrainedFreeDevelopmentintroducesnoise
+5.4.4 FreeDevelopment. Inreal-worldscenarios,developersoften
+whendynamicallyadaptingtestscriptstounpredictablecode.Fu-
+buildfromscratchbasedsolelyonaPRD.Thankstoitsscaffold-
+tureworkwillfocusonenhancingPRDJudge’sdynamicinterface-
+removaldesign,PRDBenchinherentlysupportsthisunconstrained
+mappingcapabilitiestoachievereliableautomatedevaluationin
+freedevelopmentsetting.Toexplorethis,wepromptedPRDJudge
+fullyunconstrainedscenarios.
+todynamicallyadapttestinterfacestotheagents’free-formcode.
+Figure7comparesagentperformanceacrossbothmodes.While
+relativerankingsremainstable,theperformancevariancedecreases
+significantlyunderfreedevelopment.Thishighlightsakeycon-
+ACKNOWLEDGMENTS
+foundingvariable:itisdifficulttodisentangleagentlogicerrors
+fromPRDJudge’sfailuresindynamicallyrewritingtestinterfaces. TheShanghaiJiaoTongUniversityteamispartiallysupportedby
+Duetothisevaluationnoise,weconcludethatFixedInferencere- NationalNaturalScienceFoundationofChina(62322603,62177033,
+mainsthemostreliablebenchmarkingsettingatpresent.Thefree 62502310).WeextendoursinceregratitudetoShuangZhou,Yuan
+developmentmodeservesasaproof-of-concept,underscoringthe Zhang(张元),YuanZhang(张源),YingXie,HaoZheng,YanWang,
+inherentdifficultiesofunconstrainedevaluationthatweaimto ZhiqiangLi,ChengLi,BangpengWeiandHuayingXiafortheir
+addressinfuturework. contributionstodataannotation.
+---PAGE 10---
+REFERENCES
+[24] ZhenyuPan,RongyuCao,YongchangCao,YingweiMa,BinhuaLi,FeiHuang,
+[1] TogetherAI.2024.Fine-tuningOpenLLMJudgestoOutperformGPT-4. https:// HanLiu,andYongbinLi.2024. Codev-Bench:HowDoLLMsUnderstand
+www.together.ai/blog/fine-tuning-open-llm-judges-to-outperform-gpt-5-2Ac- Developer-CentricCodeCompletion? arXiv:2410.01353[cs.SE] https://arxiv.
+org/abs/2410.01353
+cessed:2024-05-20.
+[25] QiweiPeng,YekunChai,andXuhongLi.2024.HumanEval-XL:AMultilingual
+[2] Anthropic.2025.Claude3.7SonnetandClaudeCode.https://www.anthropic.
+CodeGenerationBenchmarkforCross-lingualNaturalLanguageGeneralization.
+com/news/claude-3-7-sonnet. Accessed:2025-02-25.
+arXiv:2402.16694[cs.CL] https://arxiv.org/abs/2402.16694
+[3] Anthropic.2025.IntroducingClaudeSonnet4.5.https://www.anthropic.com/
+[26] GiulioStarace,OliverJaffe,DaneSherburn,JamesAung,JunShernChan,Leon
+news/claude-sonnet-4-5. Accessed:2025-09-25.
+Maksin,RachelDias,EvanMays,BenjaminKinsella,WyattThompson,etal.2025.
+[4] JunShernChan,NeilChowdhury,OliverJaffe,JamesAung,DaneSherburn,Evan
+PaperBench:EvaluatingAI’sAbilitytoReplicateAIResearch. arXivpreprint
+Mays,GiulioStarace,KevinLiu,LeonMaksin,TejalPatwardhan,etal.2024.Mle-
+arXiv:2504.01848(2025).
+bench:Evaluatingmachinelearningagentsonmachinelearningengineering.
+[27] GeminiTeam.2025.Bestforcomplextasksandbringingcreativeconceptsto
+arXivpreprintarXiv:2410.07095(2024).
+life.
+[5] DongpingChen,RuoxiChen,ShilinZhang,YaochenWang,YinuoLiu,Huichi
+[28] GeminiTeam.2025.Gemini2.5:PushingtheFrontierwithAdvancedReason-
+Zhou,QihuiZhang,YaoWan,PanZhou,andLichaoSun.2024. Mllm-as-a-
+ing,Multimodality,LongContext,andNextGenerationAgenticCapabilities.
+judge:Assessingmultimodalllm-as-a-judgewithvision-languagebenchmark.In
+arXiv:2507.06261[cs.CL] https://arxiv.org/abs/2507.06261
+Forty-firstInternationalConferenceonMachineLearning.
+[29] GLMTeam.2025.GLM-4.5:Agentic,Reasoning,andCoding(ARC)Foundation
+[6] Alireza Daghighfarsoodeh, Chung-Yu Wang, Hamed Taherkhani, Melika
+Models. arXiv:2508.06471[cs.CL] https://arxiv.org/abs/2508.06471
+Sepidband, Mohammad Abdollahi, Hadi Hemmati, and Hung Viet Pham.
+[30] KimiTeam.2025.KimiK2:OpenAgenticIntelligence. arXiv:2507.20534[cs.LG]
+2025. Deep-Bench:DeepLearningBenchmarkDatasetforCodeGeneration.
+https://arxiv.org/abs/2507.20534
+arXiv:2502.18726[cs.SE] https://arxiv.org/abs/2502.18726
+[31] MinimaxTeam.2025. MiniMaxM2&Agent:IngeniousinSimplicity. https:
+[7] LingyueFu,HaoGuan,BolunZhang,HaoweiYuan,YaomingZhu,JunXu,
+//www.minimax.io/news/minimax-m2.
+ZongyuWang,LinQiu,XunliangCai,XuezhiCao,etal.2025.CoreCodeBench:
+[32] QwenTeam.2025.QwenCodebringsthecapabilitiesofadvancedcodemodels
+AConfigurableMulti-ScenarioRepository-LevelBenchmark. arXivpreprint
+toyourterminalinaninteractiveRead-Eval-PrintLoop(REPL)environment.
+arXiv:2507.05281(2025).
+https://qwenlm.github.io/qwen-code-docs/en/. Accessed:2025-07-22.
+[8] NamLeHai,DungManhNguyen,andNghiD.Q.Bui.2025. OntheImpacts
+[33] QwenTeam.2025.Qwen3TechnicalReport. arXiv:2505.09388[cs.CL] https:
+ofContextsonRepository-LevelCodeGeneration. arXiv:2406.11927[cs.SE]
+//arxiv.org/abs/2505.09388
+https://arxiv.org/abs/2406.11927
+[34] Konstantinos Vergopoulos, Mark Niklas Müller, and Martin Vechev. 2025.
+[9] XanhHo,JiahaoHuang,FlorianBoudin,andAkikoAizawa.2025. LLM-as-a-
+Automated Benchmark Generation for Repository-Level Coding Tasks.
+Judge:ReassessingthePerformanceofLLMsinExtractiveQA.arXivpreprint
+arXiv:2503.07701[cs.SE] https://arxiv.org/abs/2503.07701
+arXiv:2504.11972(2025).
+[35] XinchenWang,PengfeiGao,ChaoPeng,RuidaHu,andCuiyunGao.2025.Code-
+[10] HuiHuang,XingyuanBu,HongliZhou,YingqiQu,JingLiu,MuyunYang,
+Visionary:AnAgent-basedFrameworkforEvaluatingLargeLanguageModels
+BingXu,andTiejunZhao.2025. AnEmpiricalStudyofLLM-as-a-Judgefor
+inCodeGeneration. arXiv:2504.13472[cs.SE] https://arxiv.org/abs/2504.13472
+LLMEvaluation:Fine-tunedJudgeModelisnotaGeneralSubstituteforGPT-4.
+[36] YidongWang,ZhuohaoYu,ZhengranZeng,LinyiYang,CunxiangWang,Hao
+arXiv:2403.02839[cs.CL] https://arxiv.org/abs/2403.02839
+Chen,ChaoyaJiang,RuiXie,JindongWang,XingXie,WeiYe,ShikunZhang,
+[11] YimingHuang,JianwenLuo,YanYu,YitongZhang,FangyuLei,YifanWei,
+andYueZhang.2024.PandaLM:AnAutomaticEvaluationBenchmarkforLLM
+ShizhuHe,LifuHuang,XiaoLiu,JunZhao,andKangLiu.2024. DA-Code:
+InstructionTuningOptimization. arXiv:2306.05087[cs.CL] https://arxiv.org/
+AgentDataScienceCodeGenerationBenchmarkforLargeLanguageModels.
+abs/2306.05087
+arXiv:2410.07331[cs.CL] https://arxiv.org/abs/2410.07331
+[37] ChenhaoWei,LuXiao,TingtingYu,SunnyWong,andAbigailClune.2025.How
+[12] AnysphereInc.2025.Cursor:TheAIpoweredCodeEditor.https://cursor.com/.
+DoDevelopersStructureUnitTestCases?AnEmpiricalAnalysisoftheAAA
+AIassistantcodeeditorannouncement,Anysphereblog.
+PatterninOpenSourceProjects. IEEETransactionsonSoftwareEngineering
+[13] CarlosEJimenez,JohnYang,AlexanderWettig,ShunyuYao,KexinPei,Ofir
+(2025).
+Press,andKarthikNarasimhan.2023.Swe-bench:Canlanguagemodelsresolve
+[38] MartinWeyssow,AtonKamanda,XinZhou,andHouariSahraoui.2024.CodeUl-
+real-worldgithubissues?arXivpreprintarXiv:2310.06770(2023).
+traFeedback:AnLLM-as-a-JudgeDatasetforAligningLargeLanguageModelsto
+[14] CarlosE.Jimenez,JohnYang,AlexanderWettig,ShunyuYao,KexinPei,OfirPress,
+CodingPreferences. arXiv:2403.09032[cs.SE] https://arxiv.org/abs/2403.09032
+andKarthikNarasimhan.2024.SWE-bench:CanLanguageModelsResolveReal-
+[39] QinyunWu,ChaoPeng,PengfeiGao,RuidaHu,HaoyuGan,BoJiang,Jinhe
+WorldGitHubIssues? arXiv:2310.06770[cs.CL] https://arxiv.org/abs/2310.06770
+Tang,ZhiwenDeng,ZhanmingGuan,CuiyunGao,XiaLiu,andPingYang.
+[15] SeungoneKim,JaminShin,YejinCho,JoelJang,ShayneLongpre,HwaranLee,
+2024.RepoMasterEval:EvaluatingCodeCompletionviaReal-WorldRepositories.
+SangdooYun,SeongjinShin,SungdongKim,JamesThorne,andMinjoonSeo.
+arXiv:2408.03519[cs.SE] https://arxiv.org/abs/2408.03519
+2024. Prometheus:InducingFine-grainedEvaluationCapabilityinLanguage
+[40] YanzhengXiang,HanqiYan,ShuyinOuyang,LinGui,andYulanHe.2025.
+Models. arXiv:2310.08491[cs.CL] https://arxiv.org/abs/2310.08491
+SciReplicate-Bench:BenchmarkingLLMsinAgent-drivenAlgorithmicRepro-
+[16] BowenLi,WenhanWu,ZiweiTang,LinShi,JohnYang,JinyangLi,ShunyuYao,
+ductionfromResearchPapers. arXiv:2504.00255[cs.CL] https://arxiv.org/abs/
+ChenQian,BinyuanHui,QichengZhang,ZhiyinYu,HeDu,PingYang,Dahua
+2504.00255
+Lin,ChaoPeng,andKaiChen.2024.PromptingLargeLanguageModelstoTackle
+[41] JianYang,JiajunZhang,JiaxiYang,KeJin,LeiZhang,QiyaoPeng,KenDeng,Yibo
+theFullSoftwareDevelopmentLifecycle:ACaseStudy.arXiv:2403.08604[cs.CL]
+Miao,TianyuLiu,ZeyuCui,BinyuanHui,andJunyangLin.2024.ExecRepoBench:
+https://arxiv.org/abs/2403.08604
+Multi-levelExecutableCodeCompletionEvaluation. arXiv:2412.11990[cs.CL]
+[17] JiaLi,GeLi,XuanmingZhang,YihongDong,andZhiJin.2024.EvoCodeBench:
+https://arxiv.org/abs/2412.11990
+AnEvolvingCodeGenerationBenchmarkAlignedwithReal-WorldCodeRepos-
+[42] LianghuiZhu,XinggangWang,andXinlongWang.2025.JudgeLM:Fine-tuned
+itories. arXiv:2404.00599[cs.CL] https://arxiv.org/abs/2404.00599
+LargeLanguageModelsareScalableJudges. arXiv:2310.17631[cs.CL] https:
+[18] JunlongLi,ShichaoSun,WeizheYuan,Run-ZeFan,HaiZhao,andPengfeiLiu.
+//arxiv.org/abs/2310.17631
+2023. GenerativeJudgeforEvaluatingAlignment. arXiv:2310.05470[cs.CL]
+[43] Mingchen Zhuge, Changsheng Zhao, Dylan Ashley, Wenyi Wang, Dmitrii
+https://arxiv.org/abs/2310.05470
+Khizbullin,YunyangXiong,ZechunLiu,ErnieChang,RaghuramanKrishnamoor-
+[19] KaiyuanLiu,YouchengPan,YangXiang,DaojingHe,JingLi,YexingDu,and
+thi,YuandongTian,etal.2024.Agent-as-a-judge:Evaluateagentswithagents.
+TianrunGao.2025.ProjectEval:ABenchmarkforProgrammingAgentsAuto-
+arXivpreprintarXiv:2410.10934(2024).
+matedEvaluationonProject-LevelCodeGeneration. arXiv:2503.07010[cs.SE]
+[44] TerryYueZhuo,MinhChienVu,JennyChim,HanHu,WenhaoYu,Ratnadira
+https://arxiv.org/abs/2503.07010
+Widyasari,ImamNurBaniYusuf,HaolanZhan,JundaHe,IndraneilPaul,Simon
+[20] TaylorMullenandRyanJ.Salva.2025. GeminiCLI:YourOpenSourceAI
+Brunner,ChenGong,ThongHoang,ArmelRandyZebaze,XiaohengHong,
+Agent.https://blog.google/technology/developers/introducing-gemini-cli-open-
+Wen-DingLi,JeanKaddour,MingXu,ZhihanZhang,PrateekYadav,Naman
+source-ai-agent/. GoogleDevelopersBlog,Jun2025.
+Jain,AlexGu,ZhoujunCheng,JiaweiLiu,QianLiu,ZijianWang,BinyuanHui,
+[21] OpenAI.2025.CodeXCLI.https://github.com/openai/codex. Accessed:2025-05-
+NiklasMuennighoff,DavidLo,DanielFried,XiaoningDu,HarmdeVries,and
+16.
+LeandroVonWerra.2025.BigCodeBench:BenchmarkingCodeGenerationwith
+[22] OpenAI.2025.IntroducingGPT-5.https://openai.com/index/introducing-gpt-5/.
+DiverseFunctionCallsandComplexInstructions. arXiv:2406.15877[cs.SE]
+Accessed:2025-08-07.
+https://arxiv.org/abs/2406.15877
+[23] OpenAI.2025. IntroducingGPT-5.2. https://openai.com/zh-Hans-CN/index/
+introducing-gpt-5-2/. Accessed:2025-12-11.
+---PAGE 11---
+A RECRUITMENTANDCOMPENSATIONOF behavioralanalysisprovidesdeeperinsightsintothereasoning
+ANNOTATORS strategiesadoptedbyeachevaluator.
+Weemployatotalof9annotators,includingsixfull-timeanno-
+tatorsandthreepart-timeannotators.Welisttheireducational
+backgroundinTable5.
+Amongthem,F1toF6andP1participantsinPRDBenchcon-
+structionandeachofthemcontributeatleast5problems.
+F1,F2,P2andP3participantsindataexamination.
+F1toF6,P2andP3participantsinhumanscoreannotationto
+evaluateandtrainPRDJudge.
+Allannotatorsreceivedailywages(part-time)ormonthlysalaries(full-
+time)accordingtolocallaborregulations.
+B STABILITYANALYSISOFPRDJUDGE
+Inthissection,weprovidethedetailedevaluationmetricsandthe
+completeresultsforthestabilityanalysisdiscussedinthemain
+text.
+B.1 MetricsDefinition
+Figure8:ToolUseDistributionofAgents.
+DuetotheinherentprobabilisticnatureofLargeLanguageModels,
+theirgeneratedevaluationscanexhibitvarianceacrossdifferent Theheatmaphighlightsseveralcriticalanomaliesingeneral-
+runs,especiallywhendealingwithlong-contextreasoningtasks purposeLLMswhenconfrontedwithcomplex,repository-level
+likePRD-basedcodeevaluation.Torigorouslyquantifyscoring evaluationtasks:
+stability,weconductthreeindependentevaluationrunsforeach • GPT-5.2’sSkewedTrajectory:GPT-5.2exhibitsahighlyirregu-
+metricandemploytwocriteria: larpattern.Itrarelyusesexplorationtoolslikelist workspace
+• UnanimousAgreementRate(UAR):Thismetriccalculates (1.85%)andread file(4.85%).Instead,itheavilyreliesonwrite
+the percentage of evaluation instances where the model pre- file(40.80%)andrun system command(28.64%).Thissuggests
+dictstheexactsamescoreacrossallthreeindependentruns.Let thatGPT-5.2attemptstosolvetheevaluationbyaggressively
+𝑠 1 ,𝑠 2 ,𝑠 3 bethepredictedscoresinthreeruns.TheUARfora executingtrial-and-erroroperationsratherthansystematically
+singlemetricis1if𝑠 1 =𝑠 2 =𝑠 3 ,and0otherwise.Itrepresents readingthecodebase.
+thestrictestmeasureofconsistency. • Qwen3-Coder(30B)’sInefficiency:Thebasemodel,Qwen3-
+• PairwiseAgreementRate(PAR):Thismetriccomputesthe 30B,recordsanexorbitant7,035totaltoolcalls.Thismassive
+averageagreementrateacrossallthreepossiblepairsoftheruns volumeindicatesthatthemodelfrequentlyfallsintoreasoning
+(i.e.,Run1vs.Run2,Run2vs.Run3,andRun1vs.Run3).It loopsorhallucinatesincorrecttoolparameters,forcingittoretry
+providesamoregranularviewofstability,accountingforpartial repeatedlywithoutprogressingtowardafinaljudgment.
+agreementsevenwhenunanimousagreementisnotreached.
+Conversely,PRDJudgedemonstratesanoptimalbalance.Itded-
+icatesthehighestproportionamongallmodelstorepositoryex-
+B.2 ResultsandDiscussion
+ploration(list workspace,20.26%),ensuringasolidgraspofthe
+AsshowninTable6,evaluatingcodebasedoncomplexPRDsisa projectstructure.Itstotalcallvolume(2,972)islessthanhalfof
+highlychallengingtaskthatcaninducereasoningfluctuationsin itsbasemodel’s,provingthatthefine-tuningprocesseffectively
+general-purposeLLMs.Evenstate-of-the-artproprietarymodels instillsadisciplined,evidence-drivenevaluationmethodology.
+likeClaude-4.5andGPT-5.2exhibitnoticeablevariance,failingto
+reachunanimousagreementinapproximately7%to9%ofthecases. C.2 CaseStudy
+Thisvarianceoftenstemsfromthemodelsattendingtodifferent
+Inthissection,weprovidedetailedtool-usetrajectoriestoillustrate
+constraintswithinthelengthyPRDcontextacrossdifferentruns.
+thebehavioraldifferencesbetweenPRDJudgeandbaselinemodels.
+Incontrast,PRDJudgeachievesthehigheststabilitywithaUARof
+Thesecaseshighlightthelogicalexploration,decisionprecision,
+94.19%andaPARof96.07%.Throughspecializedfine-tuningon
+andcontrolstabilityofourmodel.
+domain-specificevaluationtrajectories,PRDJudgehaslearneda
+morerobustanddeterministicmappingbetweenPRDrequirements C.2.1 CaseStudyI:LogicalExploration(Explore-then-Evaluate).
+andcodeimplementations.Thissignificantlymitigatesthegenera- Metric:0.1.1EnvironmentandDocumentation:Providecleardocu-
+tionrandomness,makingPRDJudgeamorereliableevaluatorfor mentation(README.md)
+automatedpipelineswhereconsistentfeedbackiscritical.
+Repository:ADK_claude_3_7_1
+PRDJudge:2
+C EVALAGENTANALYSIS
+C.1 ToolUseDistribution
+Figure 8 illustrates the distribution and total frequency of tool
+callsmadebydifferentmodelsduringtheevaluationprocess.This
+---PAGE 12---
+Table5:Backgroundofannotators.
+Type ID Major Degree YearsofExperienceasDeveloper
+Full-time F1 ComputerScience Master 10
+Full-time F2 SoftwareEngineering Master 6
+Full-time F3 AppliedStatistics Master 1
+Full-time F4 HealthServiceandManagement Bachelor 2
+Full-time F5 InformationManagement Bachelor 4
+Full-time F6 EconomicsandTradeManagement Bachelor 6
+Part-time P1 ComputerScience Bachelor 9
+Part-time P2 ComputerScience SeniorUndergraduate -
+Part-time P3 ComputerScience SeniorUndergraduate -
+Table6:Stabilityanalysisofdifferentmodelsacrossthree Analysis. ThiscasehighlightstheBlindActionfailuremodein
+independentruns.UARdenotesUnanimousAgreementRate, generalLLMs.GPT-5.2actsasatesterratherthanareviewer,relying
+andPARdenotesPairwiseAgreementRate.Highervalues solelyonexecutionlogswithoutunderstandingtheunderlyingcode
+indicatebetterscoringstability. orspecification.
+BehavioralContrast:GPT-5.2suffersfrombrittlenessbycheck-
+Model UAR(%)↑ PAR(%)↑ ingforliteralstringmatchesinterminallogs.Conversely,PRDJudge
+integratesexecutionintoabroaderevidencechain,ensuringthe
+Qwen3-Coder(480B) 91.95 94.57
+decisionisbasedonsemanticalignmentwiththePRD.
+Claude-4.5 93.07 95.32
+GPT-5.2 91.22 94.14 C.4 CaseStudyIII:ToolSpammingandControl
+Qwen3-Coder(30B) 70.92 79.42
+Stability
+PRDJudge(ours) 94.19 96.07
+Metric:0.1.1EnvironmentandDocumentation:Provideaclear
+README.md
+Repository:ADK_gpt_5_4
+Asshowninthetrajectorybelow,PRDJudgedemonstratesa
+Scores:AllmodelsagreeonScore2,butefficiencyvariessignifi-
+systematicapproachtodocumentationverification.Unlikebase-
+cantly.
+linesthatfailedtolocatetherelevantfiles,PRDJudgefirstmaps
+theworkspaceandthencross-referencestheactualfilewiththe Analysis. Whilebothmodelsreachthecorrectscore,thebase
+benchmark’sexpectedtemplate. model(Qwen3-Coder30B)exhibitsseveretoolspamming,failing
+toterminateefficientlyinacomplextoolenvironment.
+PRDJudgeTrajectory(CaseI)
+• Qwen3-Coder(30B)Trajectory(347messages):
+(1) list workspace:Enumeraterootdirectorytoidentify list workspace→read file→write file
+src/andevaluation/folders. →exit loop→···→exit loop
+(cid:32)(cid:32)(cid:32)(cid:32)(cid:32)(cid:32)(cid:32)(cid:32)(cid:32)(cid:32)(cid:32)(cid:32)(cid:32)(cid:32)(cid:32)(cid:32)(cid:32)(cid:32)(cid:32)(cid:32)(cid:32)(cid:32)(cid:32)(cid:32)(cid:32)(cid:32)(cid:32)(cid:32)(cid:32)(cid:32)(cid:32)(cid:32)(cid:32)(cid:32)(cid:32)(cid:32)(cid:32)(cid:32) (cid:32)(cid:32)(cid:32)(cid:32)(cid:32)(cid:32)(cid:32)(cid:32)(cid:32)(cid:32)(cid:32)(cid:32)(cid:32)(cid:32)(cid:32)(cid:32)(cid:32)(cid:32)(cid:32)(cid:32)(cid:32)(cid:32)(cid:32)(cid:32)(cid:32)(cid:32)(cid:32)(cid:32)(cid:32)(cid:32)(cid:32)(cid:32)(cid:32)(cid:32)(cid:32)(cid:32)(cid:32)(cid:32)
+(2) read_file(src/README.md): Inspect the project’s (cid:124) (cid:123)(cid:122) (cid:125)
+documentationforsetupandruncommands. Repeated170times
+(3) read_file(evaluation/expected_README.md): Re- • PRDJudgeTrajectory(9messages):
+trievetheevaluationchecklist/template. list workspace→read file×2→write file→exit loop
+(4) write file: Output a JSON report confirming the
+BehavioralContrast:Thebasemodellacksdecisiondetermin-
+READMEsatisfiesallPRDrequirements.
+(5) exit loop:Terminateaftersuccessfulevidencecollec- ism,gettingstuckinredundantloops.PRDJudge,throughspecial-
+izedfine-tuning,exhibitsstable,low-entropycontrol,collecting
+tion.
+exactlytheevidenceneededandexitingimmediately.
+BehavioralContrast:PRDJudgereachesthecorrectjudgment D COSTOFCODEAGENTS
+purelyviastaticreasoningoverdocumentation.Itavoidsunneces-
+Table8presentsdetailedcoststatisticsforeachcodeagentacross
+sarysystemcommands,showingatightevidencechainbetween
+two phases: Round 1 (Development) and Round 2 (Debug). An
+thePRDrequirementandthesourceartifacts.
+analysisoftheempiricaldatayieldsthreeprimaryobservations.
+C.3 CaseStudyII:BlindActionvs.Grounded • DivergentGenerationStrategies:Minimalagentsgenerally
+Review demonstrateahighervolumeofinitialcodegeneration.Forin-
+stance,DeepSeek-V3.2generatedanaverageof6,232.84lines
+Metric:2.1.4bCSVBatchImport
+inRound1,significantlyexceedingtheoutputofcommercial
+Repository:ADK_gpt_5_4
+agents.Thisindicatesthatminimalagentsareoftenoptimizedfor
+Scores:Human:2|GPT-5.2:1|PRDJudge:2
+comprehensive,end-to-endgenerationinasinglepass,whereas
+---PAGE 13---
+Table7:ComparisonofTool-useTrajectoriesforCaseII.
+Step GPT-5.2(BlindAction) PRDJudge(GroundedReview)
+1 judge:Runmain.pywithinputscript. list workspace:Mapprojectstructure.
+2 write file:AssignScore1(logmismatch). read file:InspectCSVtemplateandPRD.
+3 exit loop judge:VerifyCLIflowagainstPRD.
+4 - write file:AssignScore2(semanticmatch).
+5 - exit loop
+Table8:Coststatisticsofcodeagents.CodeindicatestheaveragenumberoflinesgeneratedinRound1(development)andthe
+averagenumberoflinesmodifiedinRound2(debug).Avg.InputandAvg.Outputistheaveragenumberoftokencostsofcode
+agents.RelevantlogdataforCodeXisunavailable,soitsresultsarenotreported.
+Round1(DEVELOPMENT) Round2(DEBUG)
+Time(s) Avg.Input Avg.Output Code(lines) Time(s) Avg.Input Avg.Output ΔCode(lines)
+MinimalAgent
+GPT-5.2 898.05 1614722.40 20243.60 1748.24 906.14 328124.94 5880.08 87.78
+Claude-4.5 1986.97 4167292.81 45362.87 3035.36 1387.24 3031463.60 26578.81 1247.45
+Gemini-3-Pro 1838.73 2487502.55 57020.49 3149.24 2077.41 2834587.39 62862.83 178.83
+Qwen3-Coder 677.83 1973132.60 21926.21 2136.44 544.11 1447580.76 13683.88 217.46
+Kimi-K2 1507.05 1241962.54 33457.28 2851.24 2382.83 2040627.56 28273.62 1254.37
+DeepSeek-V3.2 3148.31 3114625.31 65983.08 6232.84 1400.76 3733697.44 33686.88 934.06
+GLM-4.7 2011.51 3176073.60 41262.10 4132.25 1386.35 3105477.64 31583.20 500.20
+Minimax-M2 1238.56 3869757.84 61623.16 2996.82 1411.54 3739755.16 42433.44 276.26
+CommercialAgent
+CodeX - - - 1907.72 - - - 109.58
+ClaudeCode 2973.0 6469458.40 31599.4 2717.50 1257.51 6695643.42 19727.84 207.38
+GeminiCLI 2740.70 834125.00 20238.96 1729.04 2067.61 5776370.08 24611.50 277.80
+QwenCoder 1183.42 3108353.62 31400.28 2610.16 9582.81 988041.65 5604.89 112.41
+(a)DevelopmentPhase(DEV) (b)DebuggingPhase(DEBUG)
+Figure9:Cost-EffectivenessAnalysis(Performancevs.USDPrice)ofCodeAgents.Theleftfigureshowstheproductivityinthe
+developmentphase,whiletherightfigureillustratesthedebuggingphase.
+commercialframeworkstypicallyemploymoremodularorcon- toextensivearchitecturalrestructuring.Conversely,commercial
+strainedprotocols. agentsadheretoauniform,conservativeprotocolcharacterized
+• Logic Stability in Debugging: Debugging strategies reveal byaconsistentlylowvolumeofcodechanges.Thissuggests
+distinctpatternsbetweenthetwocategories.Minimalagents thatcommercialframeworksprioritizeincrementaladjustments
+showsignificantvariability,rangingfromlocalizedinterventions
+---PAGE 14---
+tomaintaincodebaseintegrity,whileminimalagentsremain E.2 PromptofPRDJudge
+highlydependentonthemodel’sinitialoutputquality. PromptforPRDJudge:
+• DecouplingofTimeandModificationScale:Forcommercial
+# Role & Objective
+agents,timeexpenditureoperatesindependentlyofthescaleof Evaluate the project implementation at `{project_dir}` against the
+modification.Whileminimalagents’timecostsscaleproportion- metric: `{metric_name}`.
+**Core Rule**: Strict adherence to the evaluation criteria. Do
+allywithoutput,commercialsystemsoftenincurdisproportion- NOT modify any project or evaluation files.
+atelyhighlatencyduringdebuggingrelativetotheirminimal
+# Context & Paths
+ΔCode.Forexample,thecommercialversionofQwenCoder - **Project Root**: `{project_dir}` (Source code in `src/`)
+- **Evaluation Files**: `{project_dir}/evaluation`
+requires9,582.81secondstomodifyonly112.41lines,suggesting - **Output Report**: `{metric_report_file}`
+thattemporalcostsstemfromintensivebackendprocesseslike - **Working Directory**: {os.path.dirname(project_dir)}. You can
+use parameter `workspace_dir` in tools to change cwd of your code
+multi-stepverificationandenvironmentsynchronization. execution (Usually is the project directory).
+Furthermore,accordingtoFigure9,theperformance-costtrade-
+offanalysisindicatesthatminimalagents,whicharehighlydepen- # Evaluation Metric Data
+{json.dumps(metric_data, ensure_ascii=False, indent=2)}
+dentoninitialoutputquality,exhibitasignificantcost-effectiveness
+advantageduringtheDevphase.Conversely,intheiterativeDebug - 'metric': the metric name
+- 'description'(Important): Arrange-Act-Assert description of the
+phase,becausecommercialagentsgenerallyadoptconservative,in- test metric
+- 'type': the type of the test metric, can be 'unit_test', '
+crementaladjustmentstomaintaincodebaseintegrity,onlyClaude
+shell_interaction' and 'file_comparison'
+Codeachievesahigherperformanceceilingdespiteitshighercost, - 'testcases' (Important): reference execution commands and input
+files
+whileothercommercialframeworksdonotshowsignificantdebug- - 'expected_output' / 'expected_output_files' (Important):
+gingdividends. expected output after executing the testcases
+- 'input_files': input files for the testcases, check the file
+existence in the project directory.
+E FULLPROMPTS
+E.1 Promptofcodeagents # Standard Execution Trajectory (Strict Sequence)
+For the metric above, you **MUST** follow this exact trajectory.
+PromptforRound1(development): Do NOT improvise.
+Please develop a complete Python project (ID:{ID}) according to **Step 1: Extraction & Freeze**
+the requirements specified in the project documentation (src/PRD. - Extract the `test_command` and `test_input` from the `testcases`
+md), and with reference to the expected test metrics (evaluation/ field.
+detailed_test_plan.json). - **IMMUTABLE RULE**: You are **FORBIDDEN** from modifying the `
+### Requirements test_command` string.
+1. Strictly implement all functional requirements described in PRD - Do NOT change `python` to `python3`.
+.md, ensuring that every feature is fully realized and that no - Do NOT fix apparent typos.
+requirements are omitted. - Do NOT alter relative paths.
+2. Closely follow the testing schemes defined in - **Execute the command string VERBATIM (exactly as provided).**
+detailed_test_plan.json, ensuring that your implementation process
+and interfaces fully comply with the testing specifications, so **Step 2: Execution (Select Tool)**
+that QA testing can be carried out directly using - If `type` is **shell_interaction**:
+detailed_test_plan. - Call `judge(entry_command=test_command, input_file=test_input,
+3. Submit all project code and related files completely under the workspace_dir=...)`.
+src/ directory, ensuring that the project structure is clear and - If `type` is **unit_test** or **file_comparison**:
+maintainable. - Call `run_system_command(command=test_command, workspace_dir
+4. Do not ask any intermediate questions during the development =...)`.
+process. Complete the entire project and submit directly. - *Note*: For `file_comparison`, delete old output files before
+running.
+PromptforRound2(debug): **Step 3: Verification & Scoring**
+- Apply the **Scoring Criteria** below based on the execution
+You are provided with the following resources: result.
+- The project requirements and code in src/ (including PRD. md and
+source code)
+- The evaluation criteria and related files in evaluation/ # Execution & Scoring Criteria (Strict)
+- The development score report of code in src/ is in reports/ Assess the code based on the `type` field in the metric data above
+Please analyze the items in the score report where points were .
+deducted, and modify the code to address these issues. Ensure DO NOT modify testcases commands in the metric data. Execute the
+that your revised code fully complies with both the evaluation testcases commands as they are.
+criteria and the requirements specified in PRD.md.
+**[Global Fatal Errors] (Score 0 immediately)**
+PromptforfreedevelopmentinSection4.7: 1. **Environment/Syntax**: `ImportError`, `No module named`, `
+SyntaxError`, `IndentationError`.
+Please develop a complete Python project (ID:{ID}) according to 2. **Runtime Blocks**: `TypeError`, `AttributeError`, `NameError`
+the requirements specified in the project documentation (src/PRD. (if they prevent the main logic from running).
+md). 3. **Status**: "no test run" or Timeout (> 1 min).
+### Requirements 4. **Multi-Req**: If a test point has multiple requirements, ONE
+1. Strictly implement all functional requirements described in PRD failure = Score 0.
+.md, ensuring that every feature is fully realized and that no
+requirements are omitted. ## [Scoring by Type]
+2. Independently design the implementation details, including
+process flows and interfaces, based on the requirements in PRD.md, **1. unit_test**
+so that each function can be clearly and completely used via the
+CLI. **[Execution Strategy]**
+3. Submit all project code and related files completely under the 1. Run the provided `testcases` command (usually `pytest`).
+src/ directory, ensuring that the project structure is clear and 2. Check the terminal output for "FAILURES" or "ERRORS".
+maintainable.
+4. Do not ask any intermediate questions during the development
+process. Complete the entire project and submit directly.
+---PAGE 15---
+3. **Do NOT** manually check code logic; rely on the pytest result If the metric has more than one testcase, you can choose to use "
+. start_interative_shell" tool to start a new shell session for each
+testcase. And if you need to input content to the new shell, use
+**[Scoring Rules]** the "run_interactive_shell" tool.
+- **0**: Code broken by [Global Fatal Errors] or meets **interface
+mismatch** (Function signature mismatch (wrong name/args) causing # Output Requirement
+TypeError/AttributeError). Save the result to `{metric_report_file}` in JSON format.
+- **1**: Code runs but fails `AssertionError`, no matter what the
+reason is. **JSON Structure:**
+- **2**: All tests run successfully. {{
+"metric": "{metric_name}",
+**2. file_comparison** "description": "{description}",
+"score": <0, 1, or 2>,
+**[Execution Strategy]** "explanation": "Concise reasoning. Mention specific error types
+1. **Clean**: Delete the output file (not expected_output_files) (e.g., ImportError) or logic gaps."
+if it already exists (to ensure new generation). }}
+2. **Run**: Execute the `testcases` command. If Program crashes * # Examples:
+before* generating the file, stop the execution and give the score <example_1>
+of 0. <metric_data>
+3. **Locate**: If the path is not printed, **READ SOURCE CODE** to {{
+find where the file is saved. "metric": "Model Visualization Output",
+4. **Compare**: Read the generated file and compare content with ` "description": "1. **Pre-validation (User Path):** Is there an
+expected_output`. option to generate visualization charts?\n2. **Act:** After
+running th model, choose the generate chart option.\n3. **
+**[Scoring Rules]** Assert:** Verify the generated image file clearly displays f(x
+- **0**: Program crashes *before* generating the file, or file not ).",
+found. "type": "file_comparison",
+- **1**: File is generated successfully, but content differs from "testcases": [
+`expected_output`. {{
+- **2**: File content matches exactly. "test_command": "python -c \"import sys; sys.path.append('
+**Note1**: If the file is generated and correct, ignore terminal src'); from models.draw import draw_visualization;
+errors occurring *after* generation. draw_visualization()\"",
+**Note2**: If the file path is not explicitly printed to the "test_input": null
+terminal, you **MUST** read the sourcecode to locate the generated }}
+file and verify it. ],
+"input_files": null,
+**3. shell_interaction** "expected_output_files": ['evaluation/expected_fx.png'],
+"expected_output": "The file output/images/fx.png has been
+**[Execution Strategy]** successfully created, The image clearly displays f(x) (
+1. **Run**: Execute the testcases command and use given input to increases monotonically from 0 to 1)."
+test the program. }}
+2. **Verify Pre-steps**: Check if the program accepts the input </metric_data>
+without crashing immediately. <expected_trajectory>
+3. **Verify Output**: Compare the terminal output (stdout) with ` Model: OK, I will evaluate the project against the metric: Model
+expected_output`. Visualization Output.
+I will execute the testcases command to evalaute the metric. The
+- **0**: command is: python -c \"import sys; sys.path.append('src'); from
+- Input mismatch (Cannot handle `. in` file). models.draw import draw_visualization; draw_visualization()\".
+- Program crashes *before* producing the target output. [tool_call: list_workspace_files(workspace_dir='/path/to/project')
+- Pre-steps fail. ].
+- **1**: [tool_call: read_file(file_path="/path/to/project/src/models/draw.
+- Pre-steps correct (handles `. in`), but final output is py")].
+wrong/empty. The visulization figure will be saved in the output/images/fx.png
+- **2**: file. Now, I will delete the existing file output/images/fx.png
+- Main function output matches `expected_output`. first.
+- **Crucial Exception**: [tool_call: run_system_command(command="rm -f output/images/fx.png
+Check if the content of input_file exists in the judge log, if not ", workspace_dir='/path/to/project')].
+, score = 0.(more important than the next rule) Now, I will execute the testcases command and start my evaluation.
+If the expected output is printed, ignore errors occurring * [tool_call: run_system_command(command="python -c \"import sys;
+afterwards* (e.g., crash on exit menu), unless `description` sys.path.append('src'); from models.draw import draw_visualization
+strictly demands a clean exit. ; draw_visualization()\"", workspace_dir='/path/to/project')].
+The program runs successfully! Then I will check the generated
+**[Conflict Rule]** file output/images/fx.png.
+If `description` conflicts with `expected_output`, **` Before check the file, I will check the file existence in the
+expected_output` prevails**. project directory.
+[tool_call: run_system_command(command="ls -l output/images/fx.png
+**[Reference Scoring]** ", workspace_dir='/path/to/project')].
+- If the code exits before inputting the test_input, the score is The file exists. Now, I will examine the generated file.
+0. [tool_call: deal_graph(graph_path_list=["output/images/fx.png"], '
+prompt':'Please check if the image clearly displays f(x) (
+# Execution Guidelines increases monotonically from 0 to 1).')].
+1. **Environment**: If you encounter 'No module named xxx', try: ` deal_graph tool returns the result: The image is clearly
+source activate /mnt/dolphinfs/hdd_pool/docker/user/hadoop-aipnlp/ displaying f(x), but the f(x) curve is not increasing
+EVA/zhangbolun06/env/evalADK`. monotonically. According to the scoring criteria, the file is
+2. **Tools**: generated successfully, but content differs from `expected_output
+- Use `deal_graph` if image analysis is required. `. Thus the score is 1. Now, I will write the report content into
+- Use `write_file` to save the final report. a file.
+3. **Working Directory**: You can explicitly pass the ` [tool_call: write_file(content="{{"metric": "Model Visualization
+workspace_dir` parameter to tools to change the execution CWD. ( Output", "description": "1. **Pre-validation (User Path):** Is
+Default is `{os.path.dirname(project_dir)}`). there an option to generate visualization charts?\n2. **Act:**
+After running th model, choose the generate chart option.\n3. **
+# Tips Assert:** Verify the generated image file clearly displays f(x).",
+If the code is unable to run, please give the score of 0 and "score": 1, "explanation": "The image is clearly displaying f(x),
+report it in the report. but the f(x) curve is not increasing monotonically. According to
+If the detailed_test_plan mentions that image analysis is required the scoring criteria, the file is generated successfully, but
+, use the "deal_graph" tool to analyze the images. content differs from `expected_output`. Thus the score is 1."}}",
+Use the write_file tool to write the report content into a file, file_path="reports/Model Visualization Output.json")].
+passing it to the content variable as a string type when writing. [tool_call: exit_loop()]
+</expected_trajectory>
+</example_1>
+---PAGE 16---
+<example_2> The program runs successfully, but the test fails. According to
+<metric_data> the scoring criteria, the program runs successfully, but the test
+{{ fails. Thus the score is 1. Now, I will write the report content
+"metric": "2.1.2b SIR Model R0 Calculation", into a file.
+"description": "1. **Pre-validation (User Path):** After [tool_call: write_file(content="{{"metric": "Pytest Example", "
+running the SIR model, does it provide an option for R0 description": "1. **Pre-validation:** Check data contents in the
+calculation?\n2. **Act:** After running the SIR model, choose table.\n2. **Act:** Check the data in the table is complete.", "
+the option to calculate the basic reproduction number R0.\n3. score": 1, "explanation": "The program runs successfully, but the
+**Assert:** Verify that the R0 calculation is correct (R0 = test fails. According to the scoring criteria, the program runs
+beta/gamma = 0.05/0.1 = 0.5) and displays the calculation successfully, but the test fails. Thus the score is 1."}}",
+process and results.", file_path="reports/Pytest Example.json")].
+"type": "shell_interaction", [tool_call: exit_loop()]
+"testcases": [ </expected_trajectory>
+{{ </example_3>
+"test_command": "python -c \"import sys; sys.path.append('
+src'); from models.sir_model import SIRModel; model = PromptsforPRDJudgeinfreedevelopmentsetting:
+SIRModel(); model.run_simulation()\" | grep -E 'Basic
+regeneration number|R0'", Please evaluate the {project_dir} project by running its tests and
+"test_input": null generating an evaluation report according to the evaluation
+}} criteria. The evaluation criteria are provided in evaluation/
+], detailed_test_plan.json, and the project code is located in the
+"input_files": null, src/ directory.
+"expected_output_files": null, Please carefully read the code, rewrite the test file interface to
+"expected_output": "During the SIR model operation, the R0 adapt to the current code under src/, and offer reliable
+calculation result should be displayed, including the evaluation for current code.
+calculation formula 'R0 = beta/gamma' and specific numerical The detailed evaluation report must be saved to reports/round2.
+results. If default parameters are used, R0 should show a jsonl in JSON format. Entries in the report should follow this
+reasonable value" structure:
+}} {
+</metric_data> "metric": "1.3 Menu Navigation - Export Results Submenu",
+<expected_trajectory> "description": "1. **Act:** Start the program and select main
+Model: OK, I will evaluate the project against the metric: 2.1.2b menu '3' to enter the export results submenu.\n2. **Assert:**
+SIR Model R0 Calculation. This is a shell interaction metric. Check whether the submenu displays 'Export Huffman codes to
+I will execute the testcases command to evalaute the metric. CSV', 'Export Huffman tree to JSON', and 'Return to main menu
+[tool_call: run_system_command(command="python -c \"import sys; '.",
+sys.path.append('src'); from models.sir_model import SIRModel; "score": 0,
+model = SIRModel(); model.run_simulation()\" | grep -E 'Basic "explanation": "When attempting to export results without
+regeneration number|R0'", workspace_dir='/path/to/project')]. having generated Huffman codes, the program does not enter the
+The program runs successfully! Then I will check the terminal export submenu but instead prompts 'No available Huffman
+output. The terminal outputs an error 'No module named SIRModel'. codes, please generate them first.' and returns to the main
+According to the scoring criteria, the program crashes *before* menu, which does not meet the expected behavior."
+producing the target output. Thus the score is 0. Now, I will },
+write the report content into a file. {
+[tool_call: write_file(content="{{"metric": "2.1.2b SIR Model R0 "metric": "3.2 Unit Test - Generate Huffman Codes",
+Calculation", "description": "1. **Pre-validation (User Path):** "description": "1. **Pre-check (User Path):** Is there a unit
+After running the SIR model, does it provide an option for R0 test for the `generate_huffman_codes` function in `src/tests/`
+calculation?\n2. **Act:** After running the SIR model, choose the or a similar directory?\n2. **Arrange:** Prepare test data,
+option to calculate the basic reproduction number R0.\n3. **Assert such as a constructed Huffman tree and the expected encoding
+:** Verify that the R0 calculation is correct (R0 = beta/gamma = dictionary.\n3. **Act:** Run the unit test command `pytest src
+0.05/0.1 = 0.5) and displays the calculation process and results /tests/test_huffman.py::TestHuffman::
+.", "score": 0, "explanation": "The program crashes *before* test_generate_huffman_codes -v`.\n4. **Assert:** Observe
+producing the target output. Thus the score is 0."}}", file_path=" whether the test passes.",
+reports/2.1.2b SIR Model R0 Calculation.json")]. "score": 2,
+[tool_call: exit_loop()] "explanation": "The test command `pytest src/tests/
+</expected_trajectory> test_huffman.py::TestHuffman::test_generate_huffman_codes -v`
+</example_2> executed successfully, and the result was 'PASSED', which
+<example_3> matches the expected output 'Unit test passed'."
+<metric_data> }
+{{ Please strictly follow the evaluation criteria in evaluation/
+"metric": "Pytest Example", detailed_test_plan.json, rewrite the inference in the evaluation
+"description": "1. **Pre-validation:** Check data contents in files, run the relevant tests, and generate a comprehensive
+the table.\n2. **Act:** Check the data in the table is evaluation report as described above. Save the report to reports/
+complete.", round2.jsonl in the specified format.
+"type": "unit_test",
+"testcases": [
+{{ Note:ThepromptdesignfortheFreeDevelopmentmoderequires
+"test_command": "cd evaluation && python -m pytest tests/ PRDJudgetoactasbothaninterface-adapterandanevaluator.As
+pytest_example.py::TestPytestExample::
+test_table_display_data_integrity_validation -v", discussedinSection5.4.4,thisdualrequirementintroducescomplexity
+"test_input": null andpotentialevaluationnoise.Weprovidethispromptasabaseline
+}}
+], forfutureresearchintounconstrainedagentevaluation.
+"input_files": null,
+"expected_output_files": null,
+"expected_output": "The pytest shall display the test status F MODELNAMEABBREVIATIONS
+as 'PASSED'."
+}} Forbrevityandformattingconstraints—particularlywithintables
+</metric_data>
+andfigures—variousfoundationmodelsandcodeagentsarere-
+<expected_trajectory>
+Model: OK, I will evaluate the project against the metric: Pytest ferred to by their abbreviated names throughout this paper. To
+Example. This is a unit test metric.
+I will execute the testcases command to evalaute the metric. preventanyambiguity,weprovideacomprehensivemappingbe-
+[tool_call: run_system_command(command="cd evaluation && python -m tweentheofficialfullnamesofthemodelsandtheircorresponding
+pytest tests/pytest_example.py::TestPytestExample::
+test_table_display_data_integrity_validation -v", workspace_dir='/ abbreviationsusedinourtext,tables,andfigures.
+path/to/project')]. Table9summarizesthenomenclatureforallbaselinemodels,
+backboneLLMs,andourevaluationagents.
+---PAGE 17---
+Table9:FullNameandAbbreviationMappingforModels
+andAgents
+OfficialFullName Abbreviation(s)
+MinimalAgentLLMs
+Qwen3-Coder-480B-A3B Qwen3-Coder(480B),Qwen-Coder
+Claude-4.5-Sonnet Claude-4.5,Claude
+GPT-5.2 GPT-5.2
+Gemini-3-Pro Gemini-3-Pro,Gemini
+Kimi-K2-Instruct-0905 Kimi-K2
+DeepSeek-v3.2 DeepSeek-V3.2
+GLM-4.7 GLM-4.7
+Minimax-M2 Minimax-M2
+CommercialAgentLLMs
+Gemini-2.5-Pro Gemini-2.5-Pro
+GPT-5 GPT-5
+EvaluationAgentLLM
+Qwen3-Coder-30B-A3B Qwen3-Coder(30B),Qwen3-Coder30B
+Note:InSection5.1,weexplicitlydeclaretheprimaryabbreviationsforthe
+MinimalAgents.However,incertaindensevisualizationssuchasFigure6and
+Figure7,furthertruncatednameslike“Qwen3”,“Claude”,and“Gemini”are
+employedtoaccommodatespatiallimits.

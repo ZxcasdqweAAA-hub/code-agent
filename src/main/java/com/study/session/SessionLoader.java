@@ -15,6 +15,9 @@ import java.util.Map;
 import java.util.Set;
 
 public final class SessionLoader {
+    public static final String UNKNOWN_RESULT = "进程中断，未记录该工具的执行结果。\n"
+            + "工具可能尚未执行、部分执行或已经完成。\n"
+            + "涉及修改或其他外部操作时，请先检查实际状态，避免直接重试。";
     private static final ObjectMapper JSON = new ObjectMapper();
     private static final int MAX_PENDING_SNAPSHOTS = 8;
     private static final int MAX_SNAPSHOT_MESSAGES = 10_000;
@@ -23,7 +26,7 @@ public final class SessionLoader {
     }
 
     public static List<Message> load(Path sessionDir) throws IOException {
-        return loadInternal(sessionDir).messages();
+        return inspectForResume(sessionDir).messages();
     }
 
     public static List<Message> loadForResume(Path sessionDir) throws IOException {
@@ -35,7 +38,21 @@ public final class SessionLoader {
         if (result.recognizedEntries() == 0) {
             throw new IOException("会话文件没有可识别的有效记录");
         }
-        return result.messages();
+        return recover(result.messages(), Map.of());
+    }
+
+    public static SessionRecovery inspectForResume(Path sessionDir) throws IOException {
+        return inspectForResume(sessionDir, Map.of());
+    }
+
+    public static SessionRecovery inspectForResume(Path sessionDir, Map<String, String> associations) throws IOException {
+        LoadResult loaded = loadInternal(sessionDir);
+        if (loaded.recognizedEntries() == 0) {
+            throw new IOException("会话文件没有可识别的有效记录");
+        }
+        List<Message> recovered = recover(loaded.messages(), associations);
+        return new SessionRecovery(recovered, recovered.subList(loaded.messages().size(), recovered.size()),
+                loaded.delivered(), loaded.state(), loaded.teamDelivered());
     }
 
     private static LoadResult loadInternal(Path sessionDir) throws IOException {
@@ -44,11 +61,31 @@ public final class SessionLoader {
         Map<String, List<Message>> pending = new LinkedHashMap<>();
         Set<String> appliedTruncations = new HashSet<>();
         int recognizedEntries = 0;
+        Set<String> delivered = new HashSet<>();
+        Set<String> teamDelivered = new HashSet<>();
+        com.study.task.BackgroundAgentState state = null;
         try (BufferedReader reader = Files.newBufferedReader(file)) {
             String line;
             while ((line = reader.readLine()) != null) {
                 try {
                     Entry entry = JSON.readValue(line, Entry.class);
+                    if ("team_delivery".equals(entry.type()) && entry.teamDelivery() != null) {
+                        recognizedEntries++;
+                        if (teamDelivered.add(entry.teamDelivery().key())) messages.add(entry.teamDelivery().message());
+                        continue;
+                    }
+                    if ("background_delivery".equals(entry.type()) && entry.delivery() != null) {
+                        recognizedEntries++;
+                        if (delivered.add(entry.delivery().key())) messages.add(entry.delivery().report());
+                        continue;
+                    }
+                    if (("task_state".equals(entry.type()) || "task_finished".equals(entry.type()))
+                            && entry.taskState() != null) {
+                        if ("task_finished".equals(entry.type()) && !entry.taskState().terminal()) continue;
+                        recognizedEntries++;
+                        if (state == null || !state.terminal()) state = entry.taskState();
+                        continue;
+                    }
                     if ("compact".equals(entry.type())) {
                         recognizedEntries++;
                         messages.clear();
@@ -84,7 +121,7 @@ public final class SessionLoader {
                 }
             }
         }
-        return new LoadResult(truncateOrphanedToolCalls(messages), recognizedEntries);
+        return new LoadResult(List.copyOf(messages), recognizedEntries, delivered, state, teamDelivered);
     }
 
     private static boolean applyTruncate(List<Message> messages, Entry entry, Set<String> appliedOperations) {
@@ -126,21 +163,40 @@ public final class SessionLoader {
                 entry.role(),
                 entry.content() == null ? "" : entry.content(),
                 entry.toolCalls() == null ? List.of() : entry.toolCalls(),
-                entry.toolResults() == null ? List.of() : entry.toolResults());
+                entry.toolResults() == null ? List.of() : entry.toolResults(),
+                entry.reasoningContent());
     }
 
     public static List<Message> truncateOrphanedToolCalls(List<Message> messages) {
+        return recover(messages, Map.of());
+    }
+
+    public static List<Message> recover(List<Message> messages, Map<String, String> associations) {
         if (messages == null || messages.isEmpty()) {
             return List.of();
         }
         List<Message> copy = new ArrayList<>(messages);
-        Message last = copy.get(copy.size() - 1);
-        if ("assistant".equals(last.role()) && !last.toolCalls().isEmpty()) {
-            copy.remove(copy.size() - 1);
+        int index = copy.size() - 1;
+        Set<String> results = new HashSet<>();
+        while (index >= 0 && "tool".equals(copy.get(index).role())) {
+            for (var result : copy.get(index).toolResults()) results.add(result.toolCallId());
+            index--;
+        }
+        if (index >= 0 && "assistant".equals(copy.get(index).role())) {
+            List<com.study.llm.ToolResult> missing = new ArrayList<>();
+            for (var call : copy.get(index).toolCalls()) {
+                if (!results.contains(call.id())) {
+                    String association = associations.get(call.id());
+                    missing.add(new com.study.llm.ToolResult(call.id(), UNKNOWN_RESULT
+                            + (association == null ? "" : "\n" + association), true));
+                }
+            }
+            if (!missing.isEmpty()) copy.add(Message.toolResults(missing));
         }
         return List.copyOf(copy);
     }
 
-    private record LoadResult(List<Message> messages, int recognizedEntries) {
+    private record LoadResult(List<Message> messages, int recognizedEntries, Set<String> delivered,
+                              com.study.task.BackgroundAgentState state, Set<String> teamDelivered) {
     }
 }

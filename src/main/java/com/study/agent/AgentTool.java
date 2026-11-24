@@ -30,6 +30,9 @@ public final class AgentTool implements Tool {
     private final Path workspace;
     private final WorktreeManager worktreeManager;
     private final TeamManager teamManager;
+    private final com.study.task.BackgroundAgentCoordinator backgroundCoordinator;
+
+    public com.study.task.BackgroundAgentCoordinator backgroundCoordinator() { return backgroundCoordinator; }
 
     public AgentTool(Catalog catalog, Manager taskManager, boolean backgroundEnabled, Path workspace) {
         this(catalog, taskManager, backgroundEnabled, workspace, null, null);
@@ -48,6 +51,8 @@ public final class AgentTool implements Tool {
         this.workspace = workspace == null ? Path.of("").toAbsolutePath().normalize() : workspace.toAbsolutePath().normalize();
         this.worktreeManager = worktreeManager;
         this.teamManager = teamManager;
+        this.backgroundCoordinator = taskManager == null ? null
+                : new com.study.task.BackgroundAgentCoordinator(taskManager, worktreeManager);
     }
 
     @Override
@@ -129,6 +134,9 @@ public final class AgentTool implements Tool {
             if (background && !backgroundEnabled) {
                 return ToolExecutionResult.error("background mode is disabled by config");
             }
+            if (background && (context.parent().compactRuntime() == null || context.parentToolCallId() == null)) {
+                return ToolExecutionResult.error("后台启动需要可持久化的父会话和工具调用标识");
+            }
             if ("worktree".equals(effectiveIsolation) && worktreeManager == null) {
                 return ToolExecutionResult.error("subagent isolation=worktree requires an enabled WorktreeManager");
             }
@@ -170,10 +178,9 @@ public final class AgentTool implements Tool {
                         nameOrDescription(args, description));
             }
             if (background) {
-                String id = taskManager.nextTaskId();
-                child.setRunMode(resolveMode(context.mode(), definition.permissionMode()));
-                child.setApprovalHandler((request, childCancel) -> taskManager.awaitApproval(id, request, childCancel));
-                taskManager.launchWithId(id, child, childConversation, nameOrDescription(args, description), task);
+                if (!task.isBlank()) childConversation.addUserMessage(task);
+                String id = launchPersistent(context, definition, childConversation, prompt, allowed,
+                        workspace, "", nameOrDescription(args, description));
                 return ToolExecutionResult.ok("{\"task_id\":\"" + id + "\",\"status\":\"async_launched\"}");
             }
             child.setApprovalHandler(context.approvalHandler());
@@ -219,10 +226,9 @@ public final class AgentTool implements Tool {
             ));
             TeamManager.Spawned spawned = teamManager.spawnTeammate(team, context.parent(), definition,
                     memberName, prompt, allowed);
-            return ToolExecutionResult.ok("""
-                    {"memberName":"%s","agentId":"%s","worktree":"%s","backend":"%s","paneId":""}
-                    """.formatted(spawned.info().name(), spawned.info().agentId(), spawned.info().worktreePath(),
-                    spawned.info().backendType().wireValue()).strip());
+            return ToolExecutionResult.ok(new com.fasterxml.jackson.databind.ObjectMapper().writeValueAsString(Map.of(
+                    "memberName", spawned.info().name(), "agentId", spawned.info().agentId(), "worktree", spawned.info().worktreePath(),
+                    "backend", spawned.info().backendType().wireValue(), "paneId", "")));
         } catch (Exception e) {
             return ToolExecutionResult.error("team spawn error: " + e.getMessage());
         }
@@ -257,16 +263,13 @@ public final class AgentTool implements Tool {
                     wt.path(),
                     parentSessionId(context.parent())
             );
+            child.configureWorktreePathMapping(context.parent().workspace());
             child.setRunMode(resolveMode(context.mode(), definition.permissionMode()));
             String childTask = notice + (task == null || task.isBlank() ? "" : System.lineSeparator() + System.lineSeparator() + task);
             if (background) {
-                String id = taskManager.nextTaskId();
-                child.setApprovalHandler((request, childCancel) -> taskManager.awaitApproval(id, request, childCancel));
-                taskManager.launchWithId(id, child, childConversation, displayName, childTask,
-                        () -> {
-                            try { worktreeManager.autoCleanup(name); }
-                            catch (Exception e) { throw new RuntimeException(e); }
-                        });
+                childConversation.addUserMessage(childTask);
+                String id = launchPersistent(context, definition, childConversation, task, allowed,
+                        wt.path(), name, displayName);
                 return ToolExecutionResult.ok("{\"task_id\":\"" + id + "\",\"status\":\"async_launched\",\"worktree\":\"" + jsonEscape(wt.path().toString()) + "\",\"branch\":\"" + jsonEscape(wt.branch()) + "\"}");
             }
             child.setApprovalHandler(context.approvalHandler());
@@ -294,10 +297,23 @@ public final class AgentTool implements Tool {
                 你当前在一个独立的 Git Worktree 副本中工作，与父 Agent 的工作目录隔离。
                 - 父目录: %s
                 - 你的工作目录: %s
-                - 父 Agent 提到的绝对路径如果位于父目录下，需要替换成你的工作目录路径后再读写。
+                - ReadFile、WriteFile、EditFile、Glob、Grep 的 path 参数会自动将父目录绝对路径映射到你的工作目录；已指向你的工作目录的路径保持不变。
+                - Bash/脚本仅工作目录切换到你的 worktree；命令文本中的绝对路径不会自动改写，请使用你的工作目录路径或相对路径。这不是进程级文件系统隔离。
                 - 编辑文件前，必须先在本地 Worktree 重新 ReadFile 一次，避免使用过时内容。
                 </worktree-context>
                 """.formatted(parentCwd, wtPath).strip();
+    }
+
+    private String launchPersistent(Context context, Definition definition, ConversationManager conversation,
+                                    String task, List<String> allowed, Path directory, String worktreeName,
+                                    String displayName) throws java.io.IOException {
+        if (backgroundCoordinator == null) throw new java.io.IOException("后台任务管理器未启用");
+        return backgroundCoordinator.launch(new com.study.task.BackgroundAgentCoordinator.BackgroundLaunch(
+                context.parent().compactRuntime().session(), context.parentToolCallId(), context.parent(),
+                displayName, task, definition.isFork(), directory, worktreeName, definition.name(),
+                childSystemPrompt(context.parent(), definition), allowed,
+                resolveMode(context.mode(), definition.permissionMode()), definition.maxTurns(), definition.dontAsk(),
+                conversation.getMessages()));
     }
 
     private static String jsonEscape(String value) {
@@ -367,7 +383,11 @@ public final class AgentTool implements Tool {
     }
 
     public record Context(Agent parent, ConversationManager conversation, CancelToken cancel, boolean subAgent,
-                          Mode mode, ApprovalHandler approvalHandler) {
+                          Mode mode, ApprovalHandler approvalHandler, String parentToolCallId) {
+        public Context(Agent parent, ConversationManager conversation, CancelToken cancel, boolean subAgent,
+                       Mode mode, ApprovalHandler approvalHandler) {
+            this(parent, conversation, cancel, subAgent, mode, approvalHandler, null);
+        }
         public Context(Agent parent, ConversationManager conversation, CancelToken cancel, boolean subAgent) {
             this(parent, conversation, cancel, subAgent, Mode.DEFAULT, null);
         }

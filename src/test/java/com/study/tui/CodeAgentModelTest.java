@@ -35,6 +35,93 @@ import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class CodeAgentModelTest {
+    @Test
+    void loadingParentRestoresBackgroundAndDeliversReportToNextRequest() throws Exception {
+        var session = SessionContext.create(tempDir);
+        try (var writer = SessionWriter.create(session.sessionDir(), "scripted-model")) {
+            writer.append(com.study.conversation.Message.user("parent-task"));
+            writer.append(com.study.conversation.Message.assistantWithToolCalls("launch",
+                    List.of(new com.study.llm.ToolCall("spawn", "Agent", "{}"))));
+        }
+        var metadata = new com.study.task.BackgroundAgentMetadata(1, "task_restart", session.sessionId(), "spawn",
+                "worker", "child-task", true, true, tempDir.toString(), "", "fork", "saved-child-system",
+                List.of("ReadFile"), Mode.DEFAULT, 7, false, "scripted-model", 1);
+        try (var child = new com.study.task.BackgroundAgentStore(session.sessionDir()).create(metadata,
+                List.of(com.study.conversation.Message.user("fork-parent-before-compaction"),
+                        com.study.conversation.Message.user("child-task"),
+                        com.study.conversation.Message.assistantWithToolCalls("interrupted",
+                                List.of(new com.study.llm.ToolCall("read", "ReadFile", "{}")))))) {}
+        var client = new ScriptedClient(List.of(
+                List.of(new StreamEvent.TextDelta("child-report-restored"), new StreamEvent.StreamEnd("stop", 1, 1)),
+                List.of(new StreamEvent.TextDelta("parent-finished"), new StreamEvent.StreamEnd("stop", 1, 1))));
+        try (var manager = new com.study.task.Manager()) {
+            var registry = new ToolRegistry();
+            registry.register(new com.study.agent.AgentTool(com.study.subagent.Catalog.load(tempDir), manager, true, tempDir));
+            var model = new CodeAgentModel(List.of(provider("test", "openai", "scripted-model")), "system", registry,
+                    PermissionEngine.create(tempDir), null, tempDir, null, null, null, new ActiveSkills(),
+                    com.study.hook.HookEngine.empty(), new com.study.hook.HookRuntime(), manager, null, null);
+            set(model, "client", client);
+            var io = new FakeCliIo();
+            var done = new java.util.concurrent.CountDownLatch(1);
+            manager.subscribeDone().subscribe(new java.util.concurrent.Flow.Subscriber<>() {
+                public void onSubscribe(java.util.concurrent.Flow.Subscription subscription) { subscription.request(Long.MAX_VALUE); }
+                public void onNext(String id) { if (id.equals("task_restart")) done.countDown(); }
+                public void onError(Throwable error) {}
+                public void onComplete() {}
+            });
+            assertTrue(manager.list().isEmpty());
+            model.submitLine("/resume", io);
+            assertTrue(manager.list().isEmpty());
+            assertTrue(client.requests.isEmpty());
+            model.submitLine("/resume " + session.sessionId(), io);
+            var task = manager.get("task_restart").orElseThrow();
+            assertTrue(done.await(5, java.util.concurrent.TimeUnit.SECONDS));
+            assertTrue(task.finished());
+            model.submitLine("continue", io);
+            assertEquals(2, client.requests.size());
+            var childRequest = client.requests.getFirst();
+            assertEquals("saved-child-system", childRequest.system().stable());
+            assertTrue(childRequest.messages().stream().anyMatch(m -> m.content().contains("fork-parent-before-compaction")));
+            assertEquals(1, childRequest.messages().stream().filter(m -> m.content().equals("child-task")).count());
+            assertTrue(childRequest.messages().stream().flatMap(m -> m.toolResults().stream()).anyMatch(r -> r.content().contains("可能尚未执行")));
+            var parentRequest = client.requests.getLast();
+            assertTrue(parentRequest.messages().stream().anyMatch(m -> m.content().contains("child-report-restored")));
+            assertTrue(parentRequest.messages().stream().flatMap(m -> m.toolResults().stream()).anyMatch(r -> r.toolCallId().equals("spawn") && r.content().contains("task_restart")));
+            assertTrue(SessionLoader.load(session.sessionDir()).stream().anyMatch(m -> m.content().contains("child-report-restored")));
+            assertFalse(Files.exists(session.sessionDir().resolve("subagents/task_restart")));
+            model.close();
+        }
+    }
+
+    @Test
+    void loadsCompletedUnnotifiedBackgroundWithoutRerunningChild() throws Exception {
+        var session = SessionContext.create(tempDir);
+        try (var writer = SessionWriter.create(session.sessionDir(), "scripted-model")) { writer.append(com.study.conversation.Message.user("parent")); }
+        var metadata = new com.study.task.BackgroundAgentMetadata(1, "task_complete", session.sessionId(), "spawn", "worker",
+                "child-task", false, true, tempDir.toString(), "", "Explore", "system", List.of(), Mode.DEFAULT,
+                5, false, "scripted-model", 1);
+        try (var saved = new com.study.task.BackgroundAgentStore(session.sessionDir()).create(metadata,
+                List.of(com.study.conversation.Message.user("child-task")))) {
+            saved.saveState(new com.study.task.BackgroundAgentState("COMPLETED", "saved-before-restart", "", "terminal", 2));
+        }
+        var client = new ScriptedClient(List.of(List.of(new StreamEvent.TextDelta("parent done"), new StreamEvent.StreamEnd("stop", 1, 1))));
+        try (var manager = new com.study.task.Manager()) {
+            var model = new CodeAgentModel(List.of(provider("test", "openai", "scripted-model")), "system", new ToolRegistry(),
+                    PermissionEngine.create(tempDir), null, tempDir, null, null, null, new ActiveSkills(),
+                    com.study.hook.HookEngine.empty(), new com.study.hook.HookRuntime(), manager, null, null);
+            set(model, "client", client);
+            var io = new FakeCliIo();
+            model.submitLine("/resume " + session.sessionId(), io);
+            assertTrue(client.requests.isEmpty());
+            assertTrue(SessionLoader.inspectForResume(session.sessionDir()).deliveredTaskIds().contains("task_complete:terminal"));
+            assertFalse(Files.exists(session.sessionDir().resolve("subagents/task_complete")));
+            model.submitLine("continue", io);
+            assertEquals(1, client.requests.size());
+            assertTrue(client.requests.getFirst().messages().stream().anyMatch(m -> m.content().contains("saved-before-restart")));
+            model.close();
+        }
+    }
+
     @TempDir
     Path tempDir;
 

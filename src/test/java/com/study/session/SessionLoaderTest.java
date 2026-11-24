@@ -14,6 +14,42 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 class SessionLoaderTest {
+    @Test
+    void distinguishesMissingNullAndEmptyReasoningInOldLogs() throws Exception {
+        Files.writeString(tempDir.resolve("conversation.jsonl"), """
+                {"role":"assistant","content":"old","ts":1}
+                {"role":"assistant","content":"null","reasoning_content":null,"ts":2}
+                {"role":"assistant","content":"empty","reasoning_content":"","ts":3}
+                {"role":"assistant","content":"text","reasoning_content":" keep\\nthis ","ts":4}
+                """);
+        var loaded = SessionLoader.loadForResume(tempDir);
+        assertEquals(4, loaded.size());
+        org.junit.jupiter.api.Assertions.assertNull(loaded.get(0).reasoningContent());
+        org.junit.jupiter.api.Assertions.assertNull(loaded.get(1).reasoningContent());
+        assertEquals("", loaded.get(2).reasoningContent());
+        assertEquals(" keep\nthis ", loaded.get(3).reasoningContent());
+    }
+
+    @Test
+    void repairsOnlyMissingTailResultsAndPersistsIdempotently() throws Exception {
+        var first = new com.study.llm.ToolCall("a", "ReadFile", "{}");
+        var second = new com.study.llm.ToolCall("b", "ReadFile", "{}");
+        var real = new com.study.llm.ToolResult("a", "real", false);
+        try (var writer = SessionWriter.create(tempDir, "test")) {
+            writer.append(Message.user("task"));
+            writer.append(Message.assistantWithToolCalls("keep text", List.of(first, second)));
+            writer.append(Message.toolResults(List.of(real)));
+            var recovery = SessionLoader.inspectForResume(tempDir);
+            assertEquals(1, recovery.repairs().size());
+            assertEquals("b", recovery.repairs().getFirst().toolResults().getFirst().toolCallId());
+            assertEquals("keep text", recovery.messages().get(1).content());
+            assertEquals(real, recovery.messages().get(2).toolResults().getFirst());
+            for (var repair : recovery.repairs()) writer.append(repair);
+            assertEquals(List.of(), SessionLoader.inspectForResume(tempDir).repairs());
+            assertEquals(recovery.messages(), SessionLoader.load(tempDir));
+        }
+    }
+
     @TempDir
     Path tempDir;
 

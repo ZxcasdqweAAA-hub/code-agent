@@ -33,7 +33,7 @@ public class AnthropicClient implements LlmClient {
     public LlmStream stream(Request request) {
         try {
             HttpRequest httpRequest = HttpRequest.newBuilder(endpoint())
-                    .timeout(Duration.ofMinutes(5))
+                    .timeout(Duration.ofMinutes(10))
                     .header("x-api-key", config.getApiKey())
                     .header("anthropic-version", "2023-06-01")
                     .header("Content-Type", "application/json")

@@ -82,6 +82,7 @@ public class CodeAgentModel implements Ui, AutoCloseable {
     private final HookEngine hookEngine;
     private final HookRuntime hookRuntime;
     private final Manager taskManager;
+    private final com.study.task.BackgroundAgentCoordinator backgroundCoordinator;
     private final WorktreeManager worktreeManager;
     private final TeamManager teamManager;
     private final CommandRegistry cmdRegistry = new CommandRegistry();
@@ -107,6 +108,34 @@ public class CodeAgentModel implements Ui, AutoCloseable {
     private volatile CancelToken turnCancel;
     private volatile boolean quitRequested;
     private volatile CliIo currentIo;
+    private volatile CliIo eventIo;
+    private volatile java.util.function.Consumer<TeamUiEvent> teamEvents;
+
+    public void attachTeamEvents(java.util.function.Consumer<TeamUiEvent> sink,CliIo io) {
+        teamEvents=sink; eventIo=io; bindLeadTeam();
+    }
+    private void bindLeadTeam() {
+        if(teamManager==null) return;
+        var sink=teamEvents;
+        teamManager.coordinator().attachLead(sink==null?null:sessionId(),sink==null?null:
+                wake->sink.accept(new TeamUiEvent.TeamWake(wake.sessionId(),wake.teamId(),wake.agentId())));
+    }
+    public synchronized boolean canTeamWake(TeamUiEvent.TeamWake wake) {
+        if(teamManager==null || wake==null || sessionWriter==null || !wake.sessionId().equals(sessionId()) || quitRequested) return false;
+        try {
+            var binding=teamManager.repository().bindingForSession(sessionId());
+            if(binding.isEmpty() || !binding.get().teamId().equals(wake.teamId()) || !binding.get().agentId().equals(wake.agentId())) return false;
+            var snapshot=teamManager.repository().read(wake.teamId());
+            var member=snapshot.members().get(wake.agentId());
+            return member!=null && member.enabled() && !new com.study.team.mailbox.Mailbox(teamManager.repository(),wake.teamId()).readUnread(wake.agentId()).messages().isEmpty();
+        }catch(java.io.IOException e){error("检查团队唤醒失败: "+e.getMessage());return false;}
+    }
+    public void runTeamWake(TeamUiEvent.TeamWake wake,CliIo io) {
+        if(!canTeamWake(wake)) return;
+        boolean installed=currentIo==null;
+        if(installed) currentIo=io;
+        try { executeTurn(null,io); } finally { if(installed)currentIo=null; }
+    }
 
     public CodeAgentModel(List<ProviderConfig> providers, String systemPrompt) {
         this(providers, systemPrompt, ToolRegistry.createDefault());
@@ -177,6 +206,9 @@ public class CodeAgentModel implements Ui, AutoCloseable {
         this.hookEngine = hookEngine == null ? HookEngine.empty() : hookEngine;
         this.hookRuntime = hookRuntime == null ? new HookRuntime() : hookRuntime;
         this.taskManager = taskManager;
+        var agentTool = this.toolRegistry.get("Agent").orElse(null);
+        this.backgroundCoordinator = agentTool instanceof com.study.agent.AgentTool tool ? tool.backgroundCoordinator()
+                : taskManager == null ? null : new com.study.task.BackgroundAgentCoordinator(taskManager, worktreeManager);
         this.worktreeManager = worktreeManager;
         this.teamManager = teamManager;
         this.activeCwd = activeCwdFromSession(worktreeManager);
@@ -197,7 +229,6 @@ public class CodeAgentModel implements Ui, AutoCloseable {
             memoryManager.onUpdated(this::refreshSystemPromptFromMemory);
         }
         subscribeTaskNotifications();
-        subscribeLeadMail();
     }
 
     private void handleTaskCommand(java.util.concurrent.atomic.AtomicBoolean cancelled, Ui ui, String args) {
@@ -245,7 +276,8 @@ public class CodeAgentModel implements Ui, AutoCloseable {
         }
         try {
             Dispatch.Parsed parsed = Dispatch.parse(text);
-            if (!idle() && (!parsed.isSlash() || !"task".equalsIgnoreCase(parsed.name()))) {
+            if (!idle() && (!parsed.isSlash() || !("task".equalsIgnoreCase(parsed.name())
+                    || "team".equalsIgnoreCase(parsed.name()) && parsed.args().strip().startsWith("stop ")))) {
                 io.println("错误: 当前任务运行中，只接受 /task 指令");
                 return;
             }
@@ -281,31 +313,45 @@ public class CodeAgentModel implements Ui, AutoCloseable {
     }
 
     private void executeTurn(TurnInput turn, CliIo io) {
-        if (!ensureSessionStarted()) {
-            return;
+        TurnCheckpoint checkpoint;
+        synchronized (this) {
+            if(streaming) return;
+            if (!ensureSessionStarted()) return;
+            if (turn != null && teamManager != null) {
+                try { teamManager.enableLeadForUser(sessionId()); }
+                catch (java.io.IOException e) { error("恢复 Lead 失败: " + e.getMessage()); return; }
+            }
+            bindLeadTeam();
+            drainBackground();
+            checkpoint = TurnCheckpoint.capture(conversation);
+            try {
+                if(turn!=null) conversation.addUserMessage(turn.promptText());
+            } catch (ConversationPersistenceException e) {
+                error(e.getMessage());
+                return;
+            }
+            streaming = true;
         }
-        TurnCheckpoint checkpoint = TurnCheckpoint.capture(conversation);
-        try {
-            conversation.addUserMessage(turn.promptText());
-        } catch (ConversationPersistenceException e) {
-            error(e.getMessage());
-            return;
-        }
-        streaming = true;
         iter = 0;
         turnCancel = new CancelToken();
         Agent agent = new Agent(client, toolRegistry, "0.1.0", permissions, compactRuntime, systemPrompt,
                 memoryManager, activeSkills, List.of(), hookEngine, hookRuntime,
                 0, false, false, "", effectiveCwd(), sessionId());
+        var pending=new java.util.concurrent.atomic.AtomicLong();
+        var consumed=new java.util.concurrent.atomic.AtomicLong();
+        var control=new com.study.team.runtime.TeamRunControl(()->pending.accumulateAndGet(pendingLeadSequence(),Math::max),consumed::get,
+                sequence->{consumed.accumulateAndGet(sequence,Math::max);pending.accumulateAndGet(sequence,Math::max);});
+        if(teamManager!=null) {
+            teamManager.currentMode(mode); agent.configureTeamRuntime(teamManager); agent.setTeamRunControl(control);
+        }
+        agent.setSafeBoundary(()->{drainBackground();drainTeam(control);});
         Skill skill = pendingInlineSkill;
         pendingInlineSkill = null;
         if (skill != null && !skill.meta().isFork()) {
             agent.preloadSkillTools(skill);
         }
         agentQueue = agent.run(conversation, mode, turnCancel, checkpoint);
-        if (io instanceof JLineCliIo jline) {
-            jline.setActiveCancel(turnCancel);
-        }
+        io.setActiveCancel(turnCancel);
         try {
             consumeTurn(io);
         } catch (InterruptedException e) {
@@ -313,11 +359,31 @@ public class CodeAgentModel implements Ui, AutoCloseable {
             turnCancel.cancel();
             io.println("已中断当前任务。");
         } finally {
-            if (io instanceof JLineCliIo jline) {
-                jline.clearActiveCancel();
-            }
+            if (turnCancel.isCancelled()) disableLead();
+            io.clearActiveCancel();
             finishTurn();
+            drainBackground();
         }
+    }
+
+    private long pendingLeadSequence() {
+        if(teamManager==null || sessionWriter==null) return 0;
+        try {
+            var binding=teamManager.repository().bindingForSession(sessionId());
+            if(binding.isEmpty()) return 0;
+            var messages=new com.study.team.mailbox.Mailbox(teamManager.repository(),binding.get().teamId()).readUnread(binding.get().agentId()).messages();
+            return messages.isEmpty()?0:messages.getLast().sequence();
+        }catch(java.io.IOException e){throw new java.io.UncheckedIOException(e);}
+    }
+    private synchronized void drainTeam(com.study.team.runtime.TeamRunControl control) {
+        if(teamManager==null || sessionWriter==null) return;
+        try {
+            var binding=teamManager.repository().bindingForSession(sessionId());
+            if(binding.isEmpty()) return;
+            var result=com.study.team.session.TeamSessionStore.consume(conversation,
+                    new com.study.team.mailbox.Mailbox(teamManager.repository(),binding.get().teamId()),binding.get().agentId());
+            if(result.count()>0)control.consumed(result.sequence());
+        }catch(java.io.IOException e){throw new java.io.UncheckedIOException(e);}
     }
 
     private void consumeTurn(CliIo io) throws InterruptedException {
@@ -349,13 +415,7 @@ public class CodeAgentModel implements Ui, AutoCloseable {
                 if (request.reason() != null && !request.reason().isBlank()) {
                     io.println("原因: " + request.reason());
                 }
-                if (io instanceof JLineCliIo jline) {
-                    jline.clearActiveCancel();
-                }
                 request.respond().offer(readApproval(io, request, turnCancel));
-                if (io instanceof JLineCliIo jline && !turnCancel.isCancelled()) {
-                    jline.setActiveCancel(turnCancel);
-                }
             } else if (event instanceof AgentEvent.UsageReport usage) {
                 usageIn += usage.inputTokens();
                 usageOut += usage.outputTokens();
@@ -424,7 +484,14 @@ public class CodeAgentModel implements Ui, AutoCloseable {
                 io.println(request.allowForever()
                         ? "请输入 1、2、3，或使用 y/n。"
                         : "请输入 1、2，或使用 y/n。");
-            } catch (CliInterruptedException | CliEofException e) {
+            } catch (CliInterruptedException e) {
+                // Ctrl+C during approval cancels the whole turn, rather than
+                // silently turning into a one-off denial and continuing.
+                if (cancel != null) {
+                    cancel.cancel();
+                }
+                return Outcome.DENY_ONCE;
+            } catch (CliEofException e) {
                 return Outcome.DENY_ONCE;
             }
         }
@@ -432,10 +499,18 @@ public class CodeAgentModel implements Ui, AutoCloseable {
     }
 
     public void cancelActiveTurn() {
+        disableLead();
         CancelToken active = turnCancel;
         if (active != null) {
             active.cancel();
         }
+    }
+    private void disableLead() {
+        if (teamManager == null || sessionWriter == null) return;
+        try {
+            var binding = teamManager.repository().bindingForSession(sessionId());
+            if (binding.isPresent()) teamManager.stopMember(binding.get().teamId(), binding.get().agentId());
+        } catch (java.io.IOException e) { error("停止 Lead 状态保存失败: " + e.getMessage()); }
     }
 
     public List<String> completionNames() {
@@ -491,6 +566,7 @@ public class CodeAgentModel implements Ui, AutoCloseable {
             compactRuntime = new CompactRuntime(sessionContext);
             compactRuntime.setContextWindow(providers.get(selectedProvider).effectiveContextWindow());
             sessionWriter = SessionWriter.create(sessionContext.sessionDir(), client.model());
+            configureDelivery(conversation, sessionWriter, java.util.Set.of());
             return true;
         } catch (Exception e) {
             sessionContext = null;
@@ -520,6 +596,9 @@ public class CodeAgentModel implements Ui, AutoCloseable {
         closeSessionWriter();
         try {
             sessionWriter = SessionWriter.open(sessionContext.sessionDir(), client.model());
+            configureDelivery(conversation, sessionWriter,
+                    SessionLoader.inspectForResume(sessionContext.sessionDir()).deliveredTaskIds(),
+                    SessionLoader.inspectForResume(sessionContext.sessionDir()).deliveredTeamMessageIds());
         } catch (Exception e) {
             sessionWriter = null;
         }
@@ -605,6 +684,7 @@ public class CodeAgentModel implements Ui, AutoCloseable {
         }
         this.mode = mode;
         this.modeBeforePlan = mode;
+        if (teamManager != null) teamManager.currentMode(mode);
         return true;
     }
 
@@ -613,6 +693,7 @@ public class CodeAgentModel implements Ui, AutoCloseable {
         if (mode != Mode.PLAN) {
             modeBeforePlan = mode;
             mode = Mode.PLAN;
+            if (teamManager != null) teamManager.currentMode(mode);
         }
     }
 
@@ -622,6 +703,7 @@ public class CodeAgentModel implements Ui, AutoCloseable {
             mode = modeBeforePlan == null || !modeBeforePlan.configurable()
                     ? Mode.DEFAULT
                     : modeBeforePlan;
+            if (teamManager != null) teamManager.currentMode(mode);
         }
     }
 
@@ -682,7 +764,8 @@ public class CodeAgentModel implements Ui, AutoCloseable {
     }
 
     @Override
-    public void resumeSession(String sessionId) {
+    public synchronized void resumeSession(String sessionId) {
+        if (streaming) { error("执行期间不能切换会话"); return; }
         String requested = sessionId == null ? "" : sessionId.strip();
         if (requested.isBlank()) {
             listSessions();
@@ -712,10 +795,15 @@ public class CodeAgentModel implements Ui, AutoCloseable {
 
         SessionWriter candidateWriter = null;
         try {
-            List<com.study.conversation.Message> messages = SessionLoader.loadForResume(targetDir);
+            if (!Files.isRegularFile(targetDir.resolve("conversation.jsonl"))) throw new java.io.IOException("会话文件不存在或不可读");
             candidateWriter = SessionWriter.openForResume(targetDir, client == null ? "" : client.model());
             Files.createDirectories(targetDir.resolve("tool-results"));
             SessionContext targetContext = new SessionContext(requested, targetDir, targetDir.resolve("tool-results"));
+            var associations = backgroundCoordinator == null ? java.util.Map.<String, String>of()
+                    : backgroundCoordinator.associations(targetContext, this::error);
+            var recovery = SessionLoader.inspectForResume(targetDir, associations);
+            for (var repair : recovery.repairs()) candidateWriter.append(repair);
+            List<com.study.conversation.Message> messages = recovery.messages();
             CompactRuntime targetRuntime = new CompactRuntime(targetContext);
             if (selectedProvider >= 0 && selectedProvider < providers.size()) {
                 targetRuntime.setContextWindow(providers.get(selectedProvider).effectiveContextWindow());
@@ -723,12 +811,14 @@ public class CodeAgentModel implements Ui, AutoCloseable {
             ConversationManager targetConversation = new ConversationManager(
                     this::appendSession, this::replaceSession, this::truncateSession);
             targetConversation.copyFrom(messages);
+            configureDelivery(targetConversation, candidateWriter, recovery.deliveredTaskIds(),recovery.deliveredTeamMessageIds());
 
             SessionWriter oldWriter = sessionWriter;
             sessionContext = targetContext;
             compactRuntime = targetRuntime;
             conversation = targetConversation;
             sessionWriter = candidateWriter;
+            bindLeadTeam();
             candidateWriter = null;
             if (memoryManager != null) {
                 memoryManager.resetSummarizedThrough(messages.size());
@@ -737,6 +827,14 @@ public class CodeAgentModel implements Ui, AutoCloseable {
             println("--- 已恢复 session " + requested + " ---");
             renderHistory(messages);
             println("已恢复，共 " + messages.size() + " 条消息。");
+            if (backgroundCoordinator != null && client != null) {
+                backgroundCoordinator.restoreForSession(backgroundBinding());
+            }
+            if (teamManager != null && client != null) {
+                teamManager.enableLeadForUser(sessionId());
+                teamManager.currentMode(mode);
+                for (String warning : teamManager.coordinator().restore(backgroundBinding().parent())) error(warning);
+            }
         } catch (Exception e) {
             error("恢复会话失败: " + e.getMessage());
         } finally {
@@ -795,7 +893,8 @@ public class CodeAgentModel implements Ui, AutoCloseable {
     }
 
     @Override
-    public void clearAndNewSession() {
+    public synchronized void clearAndNewSession() {
+        if (streaming) { error("执行期间不能切换会话"); return; }
         closeSessionWriter();
         sessionContext = null;
         compactRuntime = null;
@@ -995,6 +1094,11 @@ public class CodeAgentModel implements Ui, AutoCloseable {
 
             @Override
             public void onNext(String taskId) {
+                var task = taskManager.get(taskId).orElse(null);
+                if (task != null && task.persistent()) {
+                    if (!streaming) drainBackground();
+                    return;
+                }
                 taskManager.get(taskId).map(CodeAgentModel.this::taskNotification)
                         .ifPresent(text -> hookRuntime.addReminders(List.of(text)));
             }
@@ -1016,11 +1120,14 @@ public class CodeAgentModel implements Ui, AutoCloseable {
 
             @Override
             public void onNext(String taskId) {
+                var task = taskManager.get(taskId).orElse(null);
+                if (task != null && task.persistent()
+                        && !task.stored().record().metadata().parentSessionId().equals(sessionId())) return;
                 taskManager.get(taskId).map(CodeAgentModel.this::taskApprovalNotification).ifPresent(text -> {
                     hookRuntime.addReminders(List.of(text));
-                    CliIo io = currentIo;
+                    CliIo io = currentIo == null ? eventIo : currentIo;
                     if (io != null) {
-                        io.println(text);
+                        io.printAbove(text);
                     }
                 });
             }
@@ -1034,32 +1141,29 @@ public class CodeAgentModel implements Ui, AutoCloseable {
         });
     }
 
-    private void subscribeLeadMail() {
-        if (teamManager == null) {
-            return;
+    private void configureDelivery(ConversationManager target, SessionWriter writer, java.util.Set<String> receipts) {
+        configureDelivery(target,writer,receipts,java.util.Set.of());
+    }
+    private void configureDelivery(ConversationManager target, SessionWriter writer, java.util.Set<String> receipts,
+                                    java.util.Set<String> teamReceipts) {
+        target.configureDelivery(delivery -> {
+            try { writer.appendDelivery(delivery); }
+            catch (java.io.IOException e) { throw new ConversationPersistenceException("保存后台报告失败", e); }
+        }, receipts);
+        com.study.team.session.TeamSessionStore.configure(target,writer,teamReceipts);
+    }
+
+    private com.study.task.BackgroundAgentCoordinator.BackgroundSessionBinding backgroundBinding() {
+        Agent parent = new Agent(client, toolRegistry, "0.1.0", permissions, compactRuntime, systemPrompt,
+                memoryManager, activeSkills, List.of(), hookEngine, hookRuntime,
+                0, false, false, "", effectiveCwd(), sessionId());
+        return new com.study.task.BackgroundAgentCoordinator.BackgroundSessionBinding(sessionContext, conversation, parent, this::error);
+    }
+
+    private synchronized void drainBackground() {
+        if (backgroundCoordinator != null && sessionContext != null && sessionWriter != null && client != null) {
+            backgroundCoordinator.drainDeliveries(backgroundBinding());
         }
-        Thread.ofVirtual().name("lead-mail-watcher").start(() -> {
-            while (!Thread.currentThread().isInterrupted()) {
-                try {
-                    var messages = teamManager.pollLeadMessages();
-                    if (!messages.isEmpty()) {
-                        StringBuilder out = new StringBuilder("<team-update>").append(System.lineSeparator());
-                        for (var message : messages) {
-                            out.append("from=").append(message.from())
-                                    .append(" type=").append(message.type().name().toLowerCase())
-                                    .append(" summary=").append(message.summary()).append(System.lineSeparator())
-                                    .append(message.content()).append(System.lineSeparator());
-                        }
-                        hookRuntime.addReminders(List.of(out.append("</team-update>").toString()));
-                    }
-                    Thread.sleep(1000);
-                } catch (InterruptedException e) {
-                    Thread.currentThread().interrupt();
-                } catch (Exception e) {
-                    System.err.println("lead mail watcher failed: " + e.getMessage());
-                }
-            }
-        });
     }
 
     private String taskNotification(BackgroundTask task) {
@@ -1109,7 +1213,7 @@ public class CodeAgentModel implements Ui, AutoCloseable {
     }
 
     @Override
-    public void close() {
+    public synchronized void close() {
         cancelActiveTurn();
         closeSessionWriter();
     }
@@ -1163,14 +1267,14 @@ public class CodeAgentModel implements Ui, AutoCloseable {
     private final class CliTeamAccessor implements TeamAccessor {
         @Override
         public List<TeamSummary> list() {
-            return teamManager.list().stream()
-                    .map(team -> {
-                        int active = (int) team.members().stream()
-                                .filter(member -> member.isActive() == null || Boolean.TRUE.equals(member.isActive()))
-                                .count();
-                        return new TeamSummary(team.sanitizedName(), team.backend().wireValue(),
-                                team.members().size(), active);
-                    }).toList();
+            try {
+                return teamManager.repository().list().stream().map(snapshot -> {
+                    int active = (int) snapshot.members().values().stream().filter(member ->
+                            teamManager.runtimeStatus(member).equals("RUNNING") || teamManager.runtimeStatus(member).equals("STOPPING")
+                            || member.role() == com.study.team.TeamRole.LEAD && streaming && snapshot.team().leadSessionId().equals(sessionId())).count();
+                    return new TeamSummary(snapshot.team().teamName(), "in-process", snapshot.members().size(), active);
+                }).toList();
+            } catch (java.io.IOException e) { throw new java.io.UncheckedIOException(e); }
         }
 
         @Override
@@ -1181,19 +1285,28 @@ public class CodeAgentModel implements Ui, AutoCloseable {
             out.append("Team: ").append(team.sanitizedName()).append(System.lineSeparator());
             out.append("Backend: ").append(team.backend().wireValue()).append(System.lineSeparator());
             out.append("Config: ").append(team.configPath()).append(System.lineSeparator());
-            out.append("Members:");
-            for (TeammateInfo member : team.members()) {
+            var snapshot = teamManager.findSnapshot(name);
+            out.append("Status: ").append(snapshot.team().status()).append(System.lineSeparator()).append("Members:");
+            for (var member : snapshot.members().values()) {
                 out.append(System.lineSeparator()).append("- ").append(member.name())
                         .append(" id=").append(member.agentId())
-                        .append(" active=").append(member.isActive())
+                        .append(" status=").append(teamManager.runtimeStatus(member))
                         .append(" worktree=").append(member.worktreePath());
             }
+            for (var task : snapshot.tasks().values()) out.append(System.lineSeparator()).append("Task ").append(task.id())
+                    .append(" attempt=").append(task.attempt()).append(" execution=").append(task.status())
+                    .append(" review=").append(task.reviewStatus());
             return out.toString();
         }
 
         @Override
         public void delete(String name, boolean force) throws java.io.IOException {
             teamManager.delete(name, force);
+        }
+        @Override public void stop(String name) throws java.io.IOException {
+            var snapshot = teamManager.findSnapshot(name);
+            teamManager.stopTeam(name);
+            if (snapshot.team().leadSessionId().equals(sessionId())) cancelActiveTurn();
         }
     }
 }
